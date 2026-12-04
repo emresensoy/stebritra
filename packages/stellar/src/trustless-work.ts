@@ -5,9 +5,17 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { USDC_DECIMALS, formatUnits, parseDecimal } from "@stebritra/shared";
 import { z } from "zod";
-import type { EscrowRoles, ExpectedEscrow } from "./xdr.js";
+import { TESTNET } from "./constants.js";
+import {
+  checkDistributionPolicy,
+  type EscrowRoles,
+  type ExpectedEscrow,
+  type TwDeployIntent,
+  type TwFundIntent,
+} from "./xdr.js";
 
-export type TwErrorKind = "invalid_input" | "network" | "http" | "invalid_response" | "failed";
+/** `mismatch`: TW reported a contract id other than the one we derived. */
+export type TwErrorKind = "invalid_input" | "network" | "http" | "invalid_response" | "failed" | "mismatch";
 
 export interface TwError {
   kind: TwErrorKind;
@@ -136,10 +144,12 @@ const disputeInput = z.object({ contractId, signer: account });
 const resolveInput = z.object({
   contractId,
   disputeResolver: account,
-  distributions: z.array(z.object({ address, amount: z.bigint().nonnegative() })).min(1),
+  distributions: z.array(z.object({ address, amount: z.bigint() })).min(1),
+  parties: z.object({ buyer: address, seller: address }),
+  escrowBalance: z.bigint(),
 });
 
-// ---- response schemas ----
+// ---- response schemas (TW data is untrusted: informational only) ----
 
 const statusSchema = z.enum(["SUCCESS", "FAILED"]);
 const buildResponse = z.looseObject({
@@ -153,27 +163,27 @@ const sendResponse = z.looseObject({
   contractId: z.string().optional(),
 });
 const escrowResponse = z.looseObject({
-  contractId: z.string(),
+  contractId,
   engagementId: z.string(),
   title: z.string(),
   description: z.string(),
-  signer: z.string().optional(),
+  signer: account.optional(),
   type: z.string().optional(),
   amount: z.number().nonnegative(),
   balance: z.number().nonnegative().optional(),
   platformFee: z.number().nonnegative(),
   roles: z.looseObject({
-    approver: z.string(),
-    serviceProvider: z.string(),
-    platformAddress: z.string(),
-    releaseSigner: z.string(),
-    disputeResolver: z.string(),
-    receiver: z.string(),
+    approver: address,
+    serviceProvider: address,
+    platformAddress: address,
+    releaseSigner: address,
+    disputeResolver: address,
+    receiver: address,
   }),
   flags: z
     .looseObject({ disputed: z.boolean().optional(), released: z.boolean().optional(), resolved: z.boolean().optional() })
     .optional(),
-  trustline: z.looseObject({ address: z.string(), symbol: z.string().optional(), contractId: z.string().optional() }),
+  trustline: z.looseObject({ address, symbol: z.string().optional(), contractId: contractId.optional() }),
   milestones: z.array(
     z.looseObject({
       description: z.string(),
@@ -189,15 +199,25 @@ const escrowListResponse = z.array(escrowResponse);
 
 // ---- amount conversion (the TW API uses JSON numbers in whole USDC) ----
 
-/** USDC base units -> TW JSON number. Returns null if the number would not round-trip exactly. */
+/** Largest amount a double carries with stroop precision: 2^53 - 1 base units (~900,719,925 USDC). */
+export const MAX_TW_AMOUNT_BASE_UNITS = 2n ** 53n - 1n;
+
+/**
+ * USDC base units -> TW JSON number. Returns null for negative amounts, amounts above
+ * `MAX_TW_AMOUNT_BASE_UNITS`, or numbers that would not round-trip exactly.
+ */
 export function toTwAmount(baseUnits: bigint): number | null {
+  if (typeof baseUnits !== "bigint" || baseUnits < 0n || baseUnits > MAX_TW_AMOUNT_BASE_UNITS) return null;
   const n = Number(formatUnits(baseUnits, USDC_DECIMALS));
   return Number.isFinite(n) && parseDecimal(n.toFixed(USDC_DECIMALS), USDC_DECIMALS) === baseUnits ? n : null;
 }
 
-/** TW JSON number -> USDC base units (rounded to 7 decimals). Returns null for negative or non-finite input. */
+/**
+ * TW JSON number -> USDC base units (rounded to 7 decimals). Returns null for negative or
+ * non-finite input and above `MAX_TW_AMOUNT_BASE_UNITS`, where a double loses stroop precision.
+ */
 export function fromTwAmount(amount: number): bigint | null {
-  if (!Number.isFinite(amount) || amount < 0 || amount >= 1e15) return null;
+  if (!Number.isFinite(amount) || amount < 0 || amount * 1e7 > Number(MAX_TW_AMOUNT_BASE_UNITS)) return null;
   return parseDecimal(amount.toFixed(USDC_DECIMALS), USDC_DECIMALS);
 }
 
@@ -212,6 +232,53 @@ export function expectedEscrowFrom(input: DeployEscrowInput, tokenContractId: st
     roles: { ...input.roles },
     tokenContractId,
     milestones: [...input.milestones],
+  };
+}
+
+/** Chain-side values the deploy and fund intents are pinned to. */
+export interface TwChainConfig {
+  networkPassphrase: string;
+  factoryContractId: string;
+  /** Pinned escrow wasm hash (hex). */
+  wasmHash: string;
+  /** SAC of the escrowed asset. */
+  tokenContractId: string;
+  twFeeAddress: string;
+}
+
+export const TESTNET_TW: TwChainConfig = {
+  networkPassphrase: TESTNET.networkPassphrase,
+  factoryContractId: TESTNET.twEscrowFactoryId,
+  wasmHash: TESTNET.twEscrowWasmHash,
+  tokenContractId: TESTNET.usdcContractId,
+  twFeeAddress: TESTNET.twFeeAddress,
+};
+
+/** Intent for the deploy transaction built from `input` (source = `input.signer`, wasm hash pinned). */
+export function deployIntent(input: DeployEscrowInput, cfg: TwChainConfig): TwDeployIntent {
+  return {
+    kind: "tw.deploy",
+    networkPassphrase: cfg.networkPassphrase,
+    source: input.signer,
+    factoryContractId: cfg.factoryContractId,
+    wasmHash: cfg.wasmHash,
+    escrow: expectedEscrowFrom(input, cfg.tokenContractId),
+  };
+}
+
+/**
+ * Intent for funding the escrow deployed from `input`, with the full escrow terms. `contractId`
+ * must be the id derived with `escrowContractIdFromDeploy`; the signer is the buyer (`roles.approver`).
+ */
+export function fundIntent(input: DeployEscrowInput, contractId: string, cfg: TwChainConfig): TwFundIntent {
+  return {
+    kind: "tw.fund",
+    networkPassphrase: cfg.networkPassphrase,
+    source: input.roles.approver,
+    contractId,
+    amount: input.amount,
+    tokenContractId: cfg.tokenContractId,
+    escrow: expectedEscrowFrom(input, cfg.tokenContractId),
   };
 }
 
@@ -315,14 +382,20 @@ export class TrustlessWorkClient {
   /**
    * POST /escrow/single-release/resolve-dispute (signer: arbiter). Amounts are gross and must sum to
    * the escrow balance; TW then takes its fees from each share (PoC facts 4 and 5).
+   * Enforces the §9.3 guard before calling TW: recipients only `parties.buyer`/`parties.seller`, no
+   * duplicates, positive amounts, sum = `escrowBalance` (read on chain with `readTokenBalance`).
    */
   async resolveDispute(input: {
     contractId: string;
     disputeResolver: string;
     distributions: { address: string; amount: bigint }[];
+    parties: { buyer: string; seller: string };
+    escrowBalance: bigint;
   }): Promise<TwResult<UnsignedTransaction>> {
     const v = resolveInput.safeParse(input);
     if (!v.success) return invalidInput(v.error);
+    const violations = checkDistributionPolicy(input.distributions, input.parties, input.escrowBalance);
+    if (violations.length) return fail("invalid_input", `arbiter guard: ${violations.join("; ")}`, undefined, violations);
     const distributions: { address: string; amount: number }[] = [];
     for (const d of input.distributions) {
       const amount = toTwAmount(d.amount);
@@ -336,8 +409,16 @@ export class TrustlessWorkClient {
     });
   }
 
-  /** POST /helper/send-transaction. A `FAILED` status becomes `{ ok: false, error.kind: "failed" }`. */
-  async sendTransaction(signedXdr: string): Promise<TwResult<SendTransactionResult>> {
+  /**
+   * POST /helper/send-transaction. A `FAILED` status becomes `{ ok: false, error.kind: "failed" }`.
+   * With `expectedContractId` (from `escrowContractIdFromDeploy`), a different reported `contractId`
+   * becomes `error.kind: "mismatch"`. The transaction may still have been submitted; confirm it with
+   * `confirmTransaction` on our own hash and keep using the derived id.
+   */
+  async sendTransaction(
+    signedXdr: string,
+    options: { expectedContractId?: string } = {},
+  ): Promise<TwResult<SendTransactionResult>> {
     if (typeof signedXdr !== "string" || signedXdr.length === 0) return fail("invalid_input", "signedXdr is empty");
     const res = await this.#request("POST", "/helper/send-transaction", { signedXdr });
     if (!res.ok) return res;
@@ -347,12 +428,28 @@ export class TrustlessWorkClient {
     if (body.status !== "SUCCESS") {
       return fail("failed", body.message ?? "transaction failed", res.value.status, body);
     }
+    if (
+      options.expectedContractId !== undefined &&
+      body.contractId !== undefined &&
+      body.contractId !== options.expectedContractId
+    ) {
+      return fail(
+        "mismatch",
+        `TW reported contract ${body.contractId}, derived id is ${options.expectedContractId}`,
+        res.value.status,
+        { status: body.status, contractId: body.contractId },
+      );
+    }
     const value: SendTransactionResult = { status: "SUCCESS", message: body.message ?? "" };
     if (body.contractId !== undefined) value.contractId = body.contractId;
     return { ok: true, value };
   }
 
-  /** GET /helper/get-escrow-by-contract-ids (indexer; `validateOnChain` defaults to true). */
+  /**
+   * GET /helper/get-escrow-by-contract-ids (indexer; `validateOnChain` defaults to true).
+   * Only escrows whose `contractId` was requested are returned; anything else in the response is
+   * dropped. The data is informational: never move money or advance an order on it.
+   */
   async getEscrowsByContractIds(
     contractIds: string[],
     options: { validateOnChain?: boolean } = {},
@@ -364,7 +461,14 @@ export class TrustlessWorkClient {
     q.append("validateOnChain", String(options.validateOnChain ?? true));
     const res = await this.#request("GET", `/helper/get-escrow-by-contract-ids?${q.toString()}`);
     if (!res.ok) return res;
-    const parsed = escrowListResponse.safeParse(res.value.body);
+    const list = z.array(z.unknown()).safeParse(res.value.body);
+    if (!list.success) return invalidResponse(res.value.status, list.error);
+    const wanted = new Set(contractIds);
+    const relevant = list.data.filter((e) => {
+      const id = (e as { contractId?: unknown } | null)?.contractId;
+      return typeof id === "string" && wanted.has(id);
+    });
+    const parsed = escrowListResponse.safeParse(relevant);
     if (!parsed.success) return invalidResponse(res.value.status, parsed.error);
     const out: TwEscrow[] = [];
     for (const e of parsed.data) {
@@ -398,6 +502,7 @@ export class TrustlessWorkClient {
         method,
         headers: { "content-type": "application/json", accept: "application/json", "x-api-key": this.#apiKey },
         signal: AbortSignal.timeout(this.#timeoutMs),
+        redirect: "error",
       };
       if (body !== undefined) init.body = JSON.stringify(body);
       response = await this.#fetch(this.#baseUrl + route, init);

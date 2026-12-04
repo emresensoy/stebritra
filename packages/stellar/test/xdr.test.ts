@@ -11,6 +11,8 @@ import {
 import { describe, expect, it } from "vitest";
 import {
   TESTNET,
+  checkDistributionPolicy,
+  escrowContractIdFromDeploy,
   hashUnsignedXdr,
   transactionHash,
   validateUnsignedXdr,
@@ -91,6 +93,8 @@ function intentFor(s: FixtureStep): TxIntent {
           { address: P.buyer, amount: 400_000_000n },
           { address: P.seller, amount: 600_000_000n },
         ],
+        parties: { buyer: P.buyer, seller: P.seller },
+        escrowBalance: 1_000_000_000n,
       };
   }
 }
@@ -113,7 +117,13 @@ describe("constants", () => {
 
 describe("validateUnsignedXdr: Trustless Work PoC fixtures", () => {
   it.each(fixtures.steps.map((s) => [`${s.scenario}/${s.action}`, s] as const))("accepts %s", (_n, s) => {
-    expect(validate(s)).toEqual({ ok: true });
+    const r = validate(s);
+    expect(r.ok ? "ok" : r.reasons).toBe("ok");
+    if (!r.ok) return;
+    // The checked transaction and its hash are returned for signing.
+    expect(r.hash).toBe(transactionHash(s.unsignedTransaction, NET));
+    expect(r.tx.toXDR()).toBe(s.unsignedTransaction);
+    expect(r.tx.networkPassphrase).toBe(NET);
   });
 
   const fund = step("happy", "fund");
@@ -128,7 +138,8 @@ describe("validateUnsignedXdr: Trustless Work PoC fixtures", () => {
       now: nowFor(fund.unsignedTransaction),
       allowedNetworks: [Networks.PUBLIC],
     });
-    expect(r).toEqual({ ok: true });
+    expect(r.ok).toBe(true);
+    expect(r.ok && r.hash).toBe(transactionHash(fund.unsignedTransaction, Networks.PUBLIC));
   });
   it("rejects a different source account", () => {
     expectReason(validate(fund, { source: P.seller }), /source account is GBAC.*expected GC3U/);
@@ -149,14 +160,57 @@ describe("validateUnsignedXdr: Trustless Work PoC fixtures", () => {
     expectReason(r, /function is approve_milestone, expected dispute_escrow/);
   });
   it("rejects a different fund amount (argument and nested transfer)", () => {
-    const r = validate(fund, { amount: 999_000_000n, escrow: undefined } as Partial<TxIntent>);
+    const escrow = { ...escrowFor("happy"), amount: 999_000_000n };
+    const r = validate(fund, { amount: 999_000_000n, escrow } as Partial<TxIntent>);
     expectReason(r, /^amount is 1000000000, expected 999000000$/);
+    expectReason(r, /^escrow.amount is 1000000000, expected 999000000$/);
     expectReason(r, /unexpected nested calls/);
   });
+  it("rejects a fund intent whose amount differs from its escrow terms", () => {
+    expectReason(validate(fund, { amount: 999_000_000n } as Partial<TxIntent>), /intent amount differs/);
+  });
   it("rejects a different token in fund", () => {
-    const r = validate(fund, { tokenContractId: OTHER_CONTRACT, escrow: undefined } as Partial<TxIntent>);
+    const escrow = { ...escrowFor("happy"), tokenContractId: OTHER_CONTRACT };
+    const r = validate(fund, { tokenContractId: OTHER_CONTRACT, escrow } as Partial<TxIntent>);
     expectReason(r, /escrow.trustline.address/);
     expectReason(r, /unexpected nested calls/);
+  });
+  it("rejects different escrow terms passed to fund_escrow", () => {
+    const escrow = { ...escrowFor("happy"), roles: { ...escrowFor("happy").roles, receiver: OTHER } };
+    expectReason(validate(fund, { escrow } as Partial<TxIntent>), /escrow.roles.receiver/);
+  });
+  it("rejects ScVals of the wrong type (reviewer probe2: u64 amount, string receiver)", () => {
+    const forged = mutate(deploy.unsignedTransaction, (env) => {
+      const op = env.tx.tx.operations[0].body.invoke_host_function;
+      for (const a of [op.host_function.invoke_contract.args, op.auth[0].root_invocation.function.contract_fn.args]) {
+        const st = a[4].vec[0].map;
+        st.find((e: { key: { symbol: string } }) => e.key.symbol === "amount").val = { u64: "1000000000" };
+        const roles = st.find((e: { key: { symbol: string } }) => e.key.symbol === "roles").val.map;
+        const rc = roles.find((e: { key: { symbol: string } }) => e.key.symbol === "receiver");
+        rc.val = { string: rc.val.address };
+      }
+    });
+    const r = validate(deploy, {}, forged);
+    expectReason(r, /escrow.amount has type u64, expected i128/);
+    expectReason(r, /escrow.roles.receiver has type string, expected address/);
+  });
+  it("rejects a forged wasm hash (reviewer probe1)", () => {
+    const evil = "ff".repeat(32);
+    const forged = mutate(deploy.unsignedTransaction, (env) => {
+      const op = env.tx.tx.operations[0].body.invoke_host_function;
+      op.host_function.invoke_contract.args[1] = { bytes: evil };
+      op.auth[0].root_invocation.function.contract_fn.args[1] = { bytes: evil };
+    });
+    expectReason(validate(deploy, {}, forged), new RegExp(`wasm hash is ${evil}, expected ${TESTNET.twEscrowWasmHash}`));
+  });
+  it("rejects a milestone index of the wrong integer type", () => {
+    const s = step("happy", "approveMilestone");
+    const forged = mutate(s.unsignedTransaction, (env) => {
+      const op = env.tx.tx.operations[0].body.invoke_host_function;
+      op.host_function.invoke_contract.args[0] = { i128: "0" };
+      op.auth[0].root_invocation.function.contract_fn.args[0] = { i128: "0" };
+    });
+    expectReason(validate(s, {}, forged), /milestone index has type i128, expected u32/);
   });
   it("rejects a forged nested transfer to another recipient", () => {
     const forged = mutate(fund.unsignedTransaction, (env) => {
@@ -339,6 +393,60 @@ describe("validateUnsignedXdr: Trustless Work PoC fixtures", () => {
     } as Partial<TxIntent>);
     expectReason(r, /unexpected distribution to GC3U/);
     expectReason(r, /distribution to GD4H.* missing/);
+    expectReason(r, /arbiter guard: recipient GD4H.* is neither buyer nor seller/);
+  });
+  it("resolveDispute: arbiter guard refuses a payout to the arbiter even if the XDR matches", () => {
+    const forged = mutate(resolve.unsignedTransaction, (env) => {
+      const op = env.tx.tx.operations[0].body.invoke_host_function;
+      for (const a of [op.host_function.invoke_contract.args, op.auth[0].root_invocation.function.contract_fn.args]) {
+        a[2] = { map: [{ key: { address: P.arbiter }, val: { i128: "1000000000" } }] };
+      }
+    });
+    const r = validate(resolve, { distributions: [{ address: P.arbiter, amount: 1_000_000_000n }] } as Partial<TxIntent>, forged);
+    expectReason(r, /arbiter guard: recipient GD4H/);
+    expect(r.ok ? [] : r.reasons.filter((x) => !x.startsWith("arbiter guard"))).toEqual([]);
+  });
+  it("resolveDispute: arbiter guard checks the sum against the on-chain balance", () => {
+    expectReason(validate(resolve, { escrowBalance: 982_000_000n } as Partial<TxIntent>), /sum to 1000000000, escrow balance is 982000000/);
+  });
+  it("resolveDispute: arbiter guard refuses zero amounts and duplicates", () => {
+    const r = validate(resolve, {
+      distributions: [
+        { address: P.buyer, amount: 0n },
+        { address: P.seller, amount: 500_000_000n },
+        { address: P.seller, amount: 500_000_000n },
+      ],
+    } as Partial<TxIntent>);
+    expectReason(r, /amount for GBAC.* must be positive/);
+    expectReason(r, /recipient GC3U.* listed twice/);
+  });
+});
+
+describe("escrowContractIdFromDeploy", () => {
+  it("derives the escrow ids of both PoC deploys", () => {
+    expect(escrowContractIdFromDeploy(step("happy", "deploy").unsignedTransaction, NET)).toBe(fixtures.contractIds.happy);
+    expect(escrowContractIdFromDeploy(step("dispute", "deploy").unsignedTransaction, NET)).toBe(fixtures.contractIds.dispute);
+  });
+  it("is network-bound and refuses non-deploy transactions", () => {
+    expect(escrowContractIdFromDeploy(step("happy", "deploy").unsignedTransaction, Networks.PUBLIC)).not.toBe(
+      fixtures.contractIds.happy,
+    );
+    expect(() => escrowContractIdFromDeploy(step("happy", "fund").unsignedTransaction, NET)).toThrow(/not a tw_new_single_release_escrow/);
+  });
+});
+
+describe("checkDistributionPolicy", () => {
+  const parties = { buyer: P.buyer, seller: P.seller };
+  it("accepts full refund, full release and splits that sum to the balance", () => {
+    expect(checkDistributionPolicy([{ address: P.buyer, amount: 10n }], parties, 10n)).toEqual([]);
+    expect(checkDistributionPolicy([{ address: P.seller, amount: 10n }], parties, 10n)).toEqual([]);
+    expect(checkDistributionPolicy([{ address: P.buyer, amount: 3n }, { address: P.seller, amount: 7n }], parties, 10n)).toEqual([]);
+  });
+  it("refuses empty lists, strangers, negative amounts and a zero balance", () => {
+    expect(checkDistributionPolicy([], parties, 10n)).toContain("no distributions");
+    expect(checkDistributionPolicy([{ address: P.arbiter, amount: 10n }], parties, 10n).join()).toMatch(/neither buyer nor seller/);
+    expect(checkDistributionPolicy([{ address: P.buyer, amount: -1n }], parties, -1n).join()).toMatch(/must be positive/);
+    expect(checkDistributionPolicy([{ address: P.buyer, amount: 1n }], parties, 0n).join()).toMatch(/balance must be positive/);
   });
 });
 
@@ -382,7 +490,8 @@ describe("validateUnsignedXdr: classic payment (Gaian payout)", () => {
   const v = (x: string, patch: Partial<PaymentIntent> = {}) => validateUnsignedXdr(x, { ...intent, ...patch }, { now });
 
   it("accepts the expected payment", () => {
-    expect(v(build())).toEqual({ ok: true });
+    const r = v(build());
+    expect(r.ok ? "ok" : r.reasons).toBe("ok");
   });
   it("rejects a different source", () => {
     expectReason(v(build({ source: OTHER })), /source account/);

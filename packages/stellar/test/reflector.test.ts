@@ -257,3 +257,66 @@ describe("SorobanSimulationReader", () => {
     await expect(b.read(FX, "decimals", [])).rejects.toMatchObject({ kind: "invalid_response" });
   });
 });
+
+describe("ReflectorPriceClient safety bounds", () => {
+  /** Makes both fake prices fresh for the current fake clock. */
+  function refresh(reader: FakeReader, clockMs: number, tryRaw: bigint = RAW.TRY!): void {
+    const ts = BigInt(Math.floor(clockMs / 1000) - 5);
+    reader.prices[`${FX}:TRY`] = { price: tryRaw, timestamp: ts };
+    reader.prices[`${FX}:BRL`] = { price: RAW.BRL!, timestamp: ts };
+    reader.prices[`${USDC}:USDC`] = { price: RAW.USDC!, timestamp: ts };
+  }
+
+  it("re-reads oracle decimals after 1 h", async () => {
+    const { client, reader, clock } = setup();
+    await client.fiatToUsdc("TRY", 1n);
+    clock.ms += 3_599_000;
+    refresh(reader, clock.ms);
+    await client.fiatToUsdc("TRY", 1n);
+    expect(reader.calls.filter((c) => c.method === "decimals")).toHaveLength(2);
+    clock.ms += 61_000; // past both the 60 s price cache and the 1 h decimals cache
+    refresh(reader, clock.ms);
+    await client.fiatToUsdc("TRY", 1n);
+    expect(reader.calls.filter((c) => c.method === "decimals")).toHaveLength(4);
+  });
+
+  it("refuses a quote when USDC/USD is outside 0.95-1.05", async () => {
+    for (const [raw, ok] of [
+      [94_999_999_999_999n, false],
+      [95_000_000_000_000n, true],
+      [105_000_000_000_000n, true],
+      [105_000_000_000_001n, false],
+    ] as const) {
+      const { client, reader } = setup();
+      reader.prices[`${USDC}:USDC`] = { price: raw, timestamp: BigInt(TS) };
+      const r = await client.fiatToUsdc("TRY", 150_000n);
+      expect(r.ok ? "ok" : r.error.kind).toBe(ok ? "ok" : "out_of_bounds");
+    }
+  });
+
+  it("refuses a fiat price that moved more than 10 % within 1 h of the last accepted one", async () => {
+    const { client, reader, clock } = setup();
+    expect((await client.fiatToUsdc("TRY", 1n)).ok).toBe(true);
+    clock.ms += 61_000; // past the 60 s price cache
+    const up10 = (RAW.TRY! * 110n) / 100n;
+    refresh(reader, clock.ms, up10);
+    expect((await client.fiatToUsdc("TRY", 1n)).ok).toBe(true); // +10 % (rounded down) is accepted
+    clock.ms += 61_000;
+    refresh(reader, clock.ms, (up10 * 89n) / 100n); // -11 % from the accepted price
+    expect(await client.fiatToUsdc("TRY", 1n)).toMatchObject({ ok: false, error: { kind: "price_jump" } });
+    expect((await client.fiatToUsdc("BRL", 1n)).ok).toBe(true); // other currencies are unaffected
+  });
+
+  it("accepts the new level once the reference is older than the (configurable) window", async () => {
+    const reader = new FakeReader();
+    const clock = { ms: (TS + 112) * 1000 };
+    const client = new ReflectorPriceClient({ reader, nowMs: () => clock.ms, maxFxMoveBps: 100, fxMoveWindowMs: 600_000 });
+    expect((await client.fiatToUsdc("TRY", 1n)).ok).toBe(true);
+    clock.ms += 120_000;
+    refresh(reader, clock.ms, (RAW.TRY! * 102n) / 100n);
+    expect(await client.fiatToUsdc("TRY", 1n)).toMatchObject({ ok: false, error: { kind: "price_jump" } });
+    clock.ms += 600_000;
+    refresh(reader, clock.ms, (RAW.TRY! * 102n) / 100n);
+    expect((await client.fiatToUsdc("TRY", 1n)).ok).toBe(true);
+  });
+});

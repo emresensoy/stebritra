@@ -7,6 +7,7 @@ import { Networks } from "@stellar/stellar-sdk";
 export const TESTNET = {
   networkPassphrase: Networks.TESTNET,
   horizonUrl: "https://horizon-testnet.stellar.org",
+  sorobanRpcUrl: "https://soroban-testnet.stellar.org",
   /** Circle testnet USDC (classic asset). */
   usdcCode: "USDC",
   usdcIssuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",

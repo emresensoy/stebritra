@@ -1,14 +1,18 @@
 // Never sign blindly (architecture §9.2): decode an unsigned third-party transaction and compare it
 // with what we asked for. Every mismatch becomes a reason; nothing here throws on a mismatch.
+//
+// Soroban arguments are compared in their typed SEP-51 JSON form (`{ "i128": "1" }`,
+// `{ "address": "G..." }`, ...), so a value of the wrong ScVal type never matches.
 
 import { createHash } from "node:crypto";
 import {
+  Address,
   FeeBumpTransaction,
   Networks,
+  StrKey,
   TransactionBuilder,
-  buildInvocationTree,
   inspectTransaction,
-  type InvocationTree,
+  xdr,
   type Transaction,
 } from "@stellar/stellar-sdk";
 import { parseDecimal } from "@stebritra/shared";
@@ -16,7 +20,12 @@ import { parseDecimal } from "@stebritra/shared";
 /** Classic Stellar amounts always have 7 decimals, whatever the asset. */
 const STELLAR_AMOUNT_DECIMALS = 7;
 
-export type ValidationResult = { ok: true } | { ok: false; reasons: string[] };
+/**
+ * On success, `tx` is the decoded transaction that was checked and `hash` its network hash.
+ * Sign exactly this `tx` object, and only after asserting that the signer's network passphrase
+ * equals the intent's `networkPassphrase`.
+ */
+export type ValidationResult = { ok: true; tx: Transaction; hash: string } | { ok: false; reasons: string[] };
 
 /** TW V1 role addresses, as sent to the deploy endpoint (architecture §6.2). */
 export interface EscrowRoles {
@@ -54,18 +63,19 @@ interface IntentBase {
 export interface TwDeployIntent extends IntentBase {
   kind: "tw.deploy";
   factoryContractId: string;
-  /** Hex wasm hash of the escrow contract; checked only when given. */
-  wasmHash?: string;
+  /** Hex wasm hash of the escrow contract (pinned), e.g. `TESTNET.twEscrowWasmHash`. */
+  wasmHash: string;
   escrow: ExpectedEscrow;
 }
 export interface TwFundIntent extends IntentBase {
   kind: "tw.fund";
+  /** Escrow id derived with `escrowContractIdFromDeploy`, never the id TW reports. */
   contractId: string;
-  /** USDC base units. */
+  /** USDC base units. Must equal `escrow.amount`. */
   amount: bigint;
   tokenContractId: string;
-  /** When given, the escrow terms passed to `fund_escrow` must match too. */
-  escrow?: ExpectedEscrow;
+  /** Full escrow terms; the struct passed to `fund_escrow` must match them. */
+  escrow: ExpectedEscrow;
 }
 export interface TwChangeMilestoneStatusIntent extends IntentBase {
   kind: "tw.changeMilestoneStatus";
@@ -95,6 +105,10 @@ export interface TwResolveDisputeIntent extends IntentBase {
   twFeeAddress: string;
   /** Gross amounts in USDC base units; must match the on-chain map exactly. */
   distributions: { address: string; amount: bigint }[];
+  /** The order's buyer and seller wallets: the only allowed recipients (§9.3). */
+  parties: { buyer: string; seller: string };
+  /** Escrow balance read from the chain (`readTokenBalance`), not from the TW indexer. */
+  escrowBalance: bigint;
 }
 /** Classic payment, e.g. a Gaian payout order (architecture §8). */
 export interface PaymentIntent extends IntentBase {
@@ -131,8 +145,9 @@ export interface ValidateOptions {
 export const DEFAULT_MAX_VALIDITY_SECONDS = 600;
 export const DEFAULT_MAX_FEE_STROOPS = 5_000_000n;
 
+const DEPLOY_FUNCTION = "tw_new_single_release_escrow";
 const TW_FUNCTIONS = {
-  "tw.deploy": "tw_new_single_release_escrow",
+  "tw.deploy": DEPLOY_FUNCTION,
   "tw.fund": "fund_escrow",
   "tw.changeMilestoneStatus": "change_milestone_status",
   "tw.approveMilestone": "approve_milestone",
@@ -154,6 +169,57 @@ export function transactionHash(xdrBase64: string, networkPassphrase: string): s
   return Buffer.from(TransactionBuilder.fromXDR(xdrBase64, networkPassphrase).hash()).toString("hex");
 }
 
+/**
+ * Escrow contract id that a TW deploy transaction will create: SHA-256 of the
+ * `HashIdPreimage::ContractId { networkId, fromAddress(deployer contract, salt) }`.
+ * Call it only on a deploy XDR that passed `validateUnsignedXdr` (which pins the deployer
+ * contract, wasm hash and terms). Store this id on the order and trust no other.
+ * Throws if the XDR is not a `tw_new_single_release_escrow` call with a 32-byte salt.
+ */
+export function escrowContractIdFromDeploy(xdrBase64: string, networkPassphrase: string): string {
+  const call = contractCall(envelopeJson(xdrBase64));
+  if (!call || call.function_name !== DEPLOY_FUNCTION) throw new Error(`not a ${DEPLOY_FUNCTION} call`);
+  const salt = (call.args[2] as { bytes?: unknown } | undefined)?.bytes;
+  if (typeof salt !== "string" || !/^[0-9a-f]{64}$/i.test(salt)) throw new Error("deploy salt is not 32 bytes");
+  const preimage = xdr.HashIdPreimage.envelopeTypeContractId(
+    new xdr.HashIdPreimageContractId({
+      networkId: createHash("sha256").update(networkPassphrase).digest(),
+      contractIdPreimage: xdr.ContractIdPreimage.contractIdPreimageFromAddress(
+        new xdr.ContractIdPreimageFromAddress({
+          address: new Address(call.contract_address).toScAddress(),
+          salt: Buffer.from(salt, "hex"),
+        }),
+      ),
+    }),
+  );
+  return StrKey.encodeContract(createHash("sha256").update(preimage.toXDR()).digest());
+}
+
+/**
+ * The §9.3 arbiter guard: recipients only buyer and/or seller, no duplicates, every amount
+ * positive, sum equal to the on-chain escrow balance. Returns the violations (empty = ok).
+ */
+export function checkDistributionPolicy(
+  distributions: readonly { address: string; amount: bigint }[],
+  parties: { buyer: string; seller: string },
+  escrowBalance: bigint,
+): string[] {
+  const out: string[] = [];
+  if (distributions.length === 0) out.push("no distributions");
+  const seen = new Set<string>();
+  let sum = 0n;
+  for (const d of distributions) {
+    if (d.address !== parties.buyer && d.address !== parties.seller) out.push(`recipient ${d.address} is neither buyer nor seller`);
+    if (seen.has(d.address)) out.push(`recipient ${d.address} listed twice`);
+    seen.add(d.address);
+    if (typeof d.amount !== "bigint" || d.amount <= 0n) out.push(`amount for ${d.address} must be positive`);
+    else sum += d.amount;
+  }
+  if (escrowBalance <= 0n) out.push("escrow balance must be positive");
+  if (sum !== escrowBalance) out.push(`distributions sum to ${sum}, escrow balance is ${escrowBalance}`);
+  return out;
+}
+
 /** Decodes `xdrBase64` and checks it against `intent`. Never throws. */
 export function validateUnsignedXdr(
   xdrBase64: string,
@@ -161,15 +227,17 @@ export function validateUnsignedXdr(
   options: ValidateOptions = {},
 ): ValidationResult {
   const reasons: string[] = [];
+  let tx: Transaction | null = null;
   try {
-    check(xdrBase64, intent, options, reasons);
+    tx = check(xdrBase64, intent, options, reasons);
   } catch (e) {
     reasons.push(`validation error: ${errorMessage(e)}`);
   }
-  return reasons.length === 0 ? { ok: true } : { ok: false, reasons };
+  if (reasons.length > 0 || !tx) return { ok: false, reasons: reasons.length ? reasons : ["validation failed"] };
+  return { ok: true, tx, hash: Buffer.from(tx.hash()).toString("hex") };
 }
 
-function check(xdrBase64: string, intent: TxIntent, options: ValidateOptions, reasons: string[]): void {
+function check(xdrBase64: string, intent: TxIntent, options: ValidateOptions, reasons: string[]): Transaction | null {
   const allowed = options.allowedNetworks ?? [Networks.TESTNET];
   if (!allowed.includes(intent.networkPassphrase)) {
     reasons.push(`network passphrase not allowed: "${intent.networkPassphrase}"`);
@@ -180,17 +248,17 @@ function check(xdrBase64: string, intent: TxIntent, options: ValidateOptions, re
     parsed = TransactionBuilder.fromXDR(xdrBase64, intent.networkPassphrase);
   } catch (e) {
     reasons.push(`cannot decode XDR: ${errorMessage(e)}`);
-    return;
+    return null;
   }
   if (parsed instanceof FeeBumpTransaction) {
     reasons.push("fee bump envelope is not accepted");
-    return;
+    return null;
   }
   const tx = parsed;
   const summary = inspectTransaction(tx);
   if ("inner" in summary) {
     reasons.push("fee bump envelope is not accepted");
-    return;
+    return null;
   }
 
   // ---- envelope ----
@@ -204,7 +272,7 @@ function check(xdrBase64: string, intent: TxIntent, options: ValidateOptions, re
 
   if (summary.operations.length !== 1) {
     reasons.push(`expected exactly 1 operation, got ${summary.operations.length}`);
-    return;
+    return tx;
   }
   const rawOp = tx.operations[0];
   if (rawOp?.source !== undefined) reasons.push(`operation has its own source account ${rawOp.source}`);
@@ -212,80 +280,17 @@ function check(xdrBase64: string, intent: TxIntent, options: ValidateOptions, re
 
   if (intent.kind === "payment") {
     checkPayment(summary, op, intent, reasons);
-    return;
+    return tx;
   }
 
   if (summary.memo.type !== "none") reasons.push(`unexpected memo of type ${summary.memo.type}`);
   if (summary.fees.resource === null) reasons.push("Soroban transaction data missing");
-
-  const contractId = intent.kind === "tw.deploy" ? intent.factoryContractId : intent.contractId;
-  const expectedSubs: ExpectedCall[] =
-    intent.kind === "tw.fund"
-      ? [{ contractId: intent.tokenContractId, fn: "transfer", args: [intent.source, intent.contractId, intent.amount] }]
-      : [];
-  const args = checkInvocation(op, contractId, TW_FUNCTIONS[intent.kind], expectedSubs, reasons);
-  if (!args) return;
-
-  switch (intent.kind) {
-    case "tw.deploy": {
-      if (!argCount(args, 6, reasons)) return;
-      eq("deployer", args[0], intent.source, reasons);
-      if (intent.wasmHash !== undefined) eq("wasm hash", hex(args[1]), intent.wasmHash.toLowerCase(), reasons);
-      eq("init function", args[3], "initialize_escrow", reasons);
-      const init = args[4];
-      if (!Array.isArray(init) || init.length !== 1) {
-        reasons.push("init arguments must be exactly one escrow struct");
-      } else {
-        checkEscrowStruct(init[0], intent.escrow, true, reasons);
-      }
-      if (!Array.isArray(args[5]) || args[5].length !== 0) reasons.push("unexpected constructor arguments");
-      return;
-    }
-    case "tw.fund": {
-      if (!argCount(args, 3, reasons)) return;
-      eq("signer", args[0], intent.source, reasons);
-      eqInt("amount", args[2], intent.amount, reasons);
-      const struct = asRecord(args[1]);
-      if (!struct) {
-        reasons.push("escrow argument is not a struct");
-      } else if (intent.escrow) {
-        checkEscrowStruct(struct, intent.escrow, false, reasons);
-        if (intent.escrow.amount !== intent.amount) reasons.push("intent amount differs from intent escrow amount");
-        if (intent.escrow.tokenContractId !== intent.tokenContractId) reasons.push("intent token differs from intent escrow token");
-      } else {
-        eqInt("escrow.amount", struct.amount, intent.amount, reasons);
-        eq("escrow.trustline.address", asRecord(struct.trustline)?.address, intent.tokenContractId, reasons);
-      }
-      return;
-    }
-    case "tw.changeMilestoneStatus":
-      if (!argCount(args, 4, reasons)) return;
-      eqInt("milestone index", args[0], intent.milestoneIndex, reasons);
-      eq("new status", args[1], intent.newStatus, reasons);
-      eq("new evidence", args[2], intent.newEvidence, reasons);
-      eq("service provider", args[3], intent.source, reasons);
-      return;
-    case "tw.approveMilestone":
-      if (!argCount(args, 2, reasons)) return;
-      eqInt("milestone index", args[0], intent.milestoneIndex, reasons);
-      eq("approver", args[1], intent.source, reasons);
-      return;
-    case "tw.releaseFunds":
-      if (!argCount(args, 2, reasons)) return;
-      eq("release signer", args[0], intent.source, reasons);
-      eq("trustless work address", args[1], intent.twFeeAddress, reasons);
-      return;
-    case "tw.dispute":
-      if (!argCount(args, 1, reasons)) return;
-      eq("signer", args[0], intent.source, reasons);
-      return;
-    case "tw.resolveDispute":
-      if (!argCount(args, 3, reasons)) return;
-      eq("dispute resolver", args[0], intent.source, reasons);
-      eq("trustless work address", args[1], intent.twFeeAddress, reasons);
-      checkDistributions(args[2], intent.distributions, reasons);
-      return;
+  if (op.type !== "invokeHostFunction") {
+    reasons.push(`operation type is ${op.type}, expected invokeHostFunction`);
+    return tx;
   }
+  checkSoroban(envelopeJson(xdrBase64), intent, reasons);
+  return tx;
 }
 
 type Preconditions = ReturnType<typeof inspectTransaction> extends infer S
@@ -354,78 +359,149 @@ function checkPayment(summary: Summary, op: OpSummary, intent: PaymentIntent, re
   }
 }
 
-interface ExpectedCall {
-  contractId: string;
-  fn: string;
-  args: unknown[];
+// ---- Soroban (typed SEP-51 JSON) ----
+
+/** One SEP-51 ScVal: an object with exactly one key naming its type arm. */
+type Sc = Record<string, unknown>;
+
+const sc = {
+  address: (s: string): Sc => ({ address: s }),
+  i128: (n: bigint): Sc => ({ i128: n.toString() }),
+  u32: (n: number): Sc => ({ u32: n }),
+  string: (s: string): Sc => ({ string: s }),
+  symbol: (s: string): Sc => ({ symbol: s }),
+  bytes: (hex: string): Sc => ({ bytes: hex.toLowerCase() }),
+  bool: (b: boolean): Sc => ({ bool: b }),
+  vec: (xs: Sc[]): Sc => ({ vec: xs }),
+};
+
+interface ContractCallJson {
+  contract_address: string;
+  function_name: string;
+  args: Sc[];
 }
 
-/** Checks the host function and its authorization entries; returns the decoded call arguments. */
-function checkInvocation(
-  op: OpSummary,
-  contractId: string,
-  fn: string,
-  expectedSubs: ExpectedCall[],
-  reasons: string[],
-): unknown[] | null {
-  if (op.type !== "invokeHostFunction") {
-    reasons.push(`operation type is ${op.type}, expected invokeHostFunction`);
-    return null;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function envelopeJson(xdrBase64: string): any {
+  return xdr.TransactionEnvelope.fromXDR(xdrBase64.trim(), "base64").toJson();
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function contractCall(env: any): ContractCallJson | null {
+  const ic = env?.tx?.tx?.operations?.[0]?.body?.invoke_host_function?.host_function?.invoke_contract;
+  return ic && typeof ic.contract_address === "string" && Array.isArray(ic.args) ? (ic as ContractCallJson) : null;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function checkSoroban(env: any, intent: Exclude<TxIntent, PaymentIntent>, reasons: string[]): void {
+  const ihf = env?.tx?.tx?.operations?.[0]?.body?.invoke_host_function;
+  const call = contractCall(env);
+  if (!call) {
+    reasons.push(`host function is not a contract call (${Object.keys(ihf?.host_function ?? {}).join(",") || "none"})`);
+    return;
   }
-  const inv = op.invocation;
-  if (!inv || inv.type !== "execute") {
-    reasons.push(`host function is not a contract call (${inv ? inv.type : "none"})`);
-    return null;
-  }
-  const call = inv.args as { source: string; function: string; args: unknown[] };
+  const contractId = intent.kind === "tw.deploy" ? intent.factoryContractId : intent.contractId;
+  const fn = TW_FUNCTIONS[intent.kind];
   let ok = true;
-  if (call.source !== contractId) {
-    reasons.push(`contract is ${call.source}, expected ${contractId}`);
+  if (call.contract_address !== contractId) {
+    reasons.push(`contract is ${call.contract_address}, expected ${contractId}`);
     ok = false;
   }
-  if (call.function !== fn) {
-    reasons.push(`function is ${call.function}, expected ${fn}`);
+  if (call.function_name !== fn) {
+    reasons.push(`function is ${call.function_name}, expected ${fn}`);
     ok = false;
   }
 
   // Authorization: one source-account entry whose root is exactly this call and whose nested
-  // calls are exactly the expected ones (e.g. the USDC transfer of fund_escrow).
-  if (op.authEntries.length !== 1) reasons.push(`expected exactly 1 authorization entry, got ${op.authEntries.length}`);
-  op.authEntries.forEach((entry, i) => {
-    if (entry.type !== "entry") {
-      reasons.push(`authorization entry ${i} unreadable: ${entry.reason}`);
-      return;
+  // calls are exactly the expected ones (only fund_escrow: the token transfer).
+  const expectedSubs: Sc[] =
+    intent.kind === "tw.fund"
+      ? [
+          {
+            function: {
+              contract_fn: {
+                contract_address: intent.tokenContractId,
+                function_name: "transfer",
+                args: [sc.address(intent.source), sc.address(intent.contractId), sc.i128(intent.amount)],
+              },
+            },
+            sub_invocations: [],
+          },
+        ]
+      : [];
+  const auth: unknown[] = Array.isArray(ihf?.auth) ? ihf.auth : [];
+  if (auth.length !== 1) reasons.push(`expected exactly 1 authorization entry, got ${auth.length}`);
+  auth.forEach((entry, i) => {
+    const e = entry as { credentials?: unknown; root_invocation?: { function?: { contract_fn?: unknown }; sub_invocations?: unknown } };
+    if (e.credentials !== "source_account") {
+      const kind = e.credentials && typeof e.credentials === "object" ? Object.keys(e.credentials)[0] : String(e.credentials);
+      reasons.push(`authorization entry ${i} uses ${kind} credentials`);
     }
-    if (entry.info.credentialType !== "sourceAccount") {
-      reasons.push(`authorization entry ${i} uses ${entry.info.credentialType} credentials for ${entry.info.address ?? "?"}`);
-    }
-    const tree = buildInvocationTree(entry.info.invocation);
-    if (canon(callOf(tree)) !== canon({ contractId: call.source, fn: call.function, args: call.args })) {
+    if (!same(e.root_invocation?.function?.contract_fn, call)) {
       reasons.push(`authorization entry ${i} does not authorize the invoked call`);
     }
-    const subs = tree.invocations.map(flatten);
-    const want = expectedSubs.map((s) => ({ ...s, subs: [] as unknown[] }));
-    if (canon(subs) !== canon(want)) {
-      reasons.push(`authorization entry ${i} has unexpected nested calls: ${canon(subs)}`);
+    if (!same(e.root_invocation?.sub_invocations, expectedSubs)) {
+      reasons.push(`authorization entry ${i} has unexpected nested calls: ${canon(e.root_invocation?.sub_invocations)}`);
     }
   });
-  return ok ? call.args : null;
+  if (!ok) return;
+
+  const a = call.args;
+  switch (intent.kind) {
+    case "tw.deploy": {
+      if (!argCount(a, 6, reasons)) return;
+      scEq("deployer", a[0], sc.address(intent.source), reasons);
+      scEq("wasm hash", a[1], sc.bytes(intent.wasmHash), reasons);
+      const salt = (a[2] as { bytes?: unknown }).bytes;
+      if (typeof salt !== "string" || !/^[0-9a-f]{64}$/i.test(salt)) reasons.push("salt is not 32 bytes");
+      scEq("init function", a[3], sc.symbol("initialize_escrow"), reasons);
+      const init = (a[4] as { vec?: unknown }).vec;
+      if (!Array.isArray(init) || init.length !== 1) reasons.push("init arguments must be exactly one escrow struct");
+      else checkEscrowStruct(init[0], intent.escrow, true, reasons);
+      scEq("constructor arguments", a[5], sc.vec([]), reasons);
+      return;
+    }
+    case "tw.fund":
+      if (!argCount(a, 3, reasons)) return;
+      if (intent.escrow.amount !== intent.amount) reasons.push("intent amount differs from intent escrow amount");
+      if (intent.escrow.tokenContractId !== intent.tokenContractId) reasons.push("intent token differs from intent escrow token");
+      scEq("signer", a[0], sc.address(intent.source), reasons);
+      checkEscrowStruct(a[1], intent.escrow, false, reasons);
+      scEq("amount", a[2], sc.i128(intent.amount), reasons);
+      return;
+    case "tw.changeMilestoneStatus":
+      if (!argCount(a, 4, reasons)) return;
+      scEq("milestone index", a[0], sc.u32(intent.milestoneIndex), reasons);
+      scEq("new status", a[1], sc.string(intent.newStatus), reasons);
+      scEq("new evidence", a[2], sc.string(intent.newEvidence), reasons);
+      scEq("service provider", a[3], sc.address(intent.source), reasons);
+      return;
+    case "tw.approveMilestone":
+      if (!argCount(a, 2, reasons)) return;
+      scEq("milestone index", a[0], sc.u32(intent.milestoneIndex), reasons);
+      scEq("approver", a[1], sc.address(intent.source), reasons);
+      return;
+    case "tw.releaseFunds":
+      if (!argCount(a, 2, reasons)) return;
+      scEq("release signer", a[0], sc.address(intent.source), reasons);
+      scEq("trustless work address", a[1], sc.address(intent.twFeeAddress), reasons);
+      return;
+    case "tw.dispute":
+      if (!argCount(a, 1, reasons)) return;
+      scEq("signer", a[0], sc.address(intent.source), reasons);
+      return;
+    case "tw.resolveDispute":
+      if (!argCount(a, 3, reasons)) return;
+      for (const v of checkDistributionPolicy(intent.distributions, intent.parties, intent.escrowBalance)) {
+        reasons.push(`arbiter guard: ${v}`);
+      }
+      scEq("dispute resolver", a[0], sc.address(intent.source), reasons);
+      scEq("trustless work address", a[1], sc.address(intent.twFeeAddress), reasons);
+      checkDistributions(a[2], intent.distributions, reasons);
+      return;
+  }
 }
 
-function callOf(t: InvocationTree): { contractId: string; fn: string; args: unknown[] } | { create: unknown } {
-  if (t.type !== "execute") return { create: t.args };
-  const a = t.args as { source: string; function: string; args: unknown[] };
-  return { contractId: a.source, fn: a.function, args: a.args };
-}
-
-function flatten(t: InvocationTree): unknown {
-  return { ...callOf(t), subs: t.invocations.map(flatten) };
-}
-
-const ESCROW_KEYS = [
-  "amount", "description", "engagement_id", "flags", "milestones", "platform_fee", "receiver_memo", "roles", "title",
-  "trustline",
-];
 const ROLE_KEYS: [keyof EscrowRoles, string][] = [
   ["approver", "approver"],
   ["serviceProvider", "service_provider"],
@@ -435,70 +511,106 @@ const ROLE_KEYS: [keyof EscrowRoles, string][] = [
   ["receiver", "receiver"],
 ];
 
+/** A Soroban struct (map with symbol keys) as a record; null if it is not one. */
+function struct(v: unknown, label: string, reasons: string[]): Record<string, Sc> | null {
+  const entries = (v as { map?: unknown } | undefined)?.map;
+  if (!Array.isArray(entries)) {
+    reasons.push(`${label} is not a struct`);
+    return null;
+  }
+  const out: Record<string, Sc> = {};
+  for (const e of entries as { key?: { symbol?: unknown }; val?: Sc }[]) {
+    const k = e.key?.symbol;
+    if (typeof k !== "string") {
+      reasons.push(`${label} has a non-symbol key`);
+      return null;
+    }
+    if (k in out) reasons.push(`${label}.${k} appears twice`);
+    out[k] = e.val ?? {};
+  }
+  return out;
+}
+
+function exactKeys(label: string, rec: Record<string, Sc>, keys: string[], reasons: string[]): void {
+  const extra = Object.keys(rec).filter((k) => !keys.includes(k));
+  const missing = keys.filter((k) => !(k in rec));
+  if (extra.length) reasons.push(`unexpected ${label} fields: ${extra.join(", ")}`);
+  if (missing.length) reasons.push(`missing ${label} fields: ${missing.join(", ")}`);
+}
+
 function checkEscrowStruct(value: unknown, exp: ExpectedEscrow, initial: boolean, reasons: string[]): void {
-  const s = asRecord(value);
-  if (!s) {
-    reasons.push("escrow is not a struct");
-    return;
-  }
-  const extra = Object.keys(s).filter((k) => !ESCROW_KEYS.includes(k));
-  if (extra.length) reasons.push(`unexpected escrow fields: ${extra.join(", ")}`);
-  eqInt("escrow.amount", s.amount, exp.amount, reasons);
-  eqInt("escrow.platform_fee", s.platform_fee, exp.platformFeeBps, reasons);
-  eqInt("escrow.receiver_memo", s.receiver_memo, 0, reasons);
-  eq("escrow.engagement_id", s.engagement_id, exp.engagementId, reasons);
-  eq("escrow.title", s.title, exp.title, reasons);
-  eq("escrow.description", s.description, exp.description, reasons);
+  const s = struct(value, "escrow", reasons);
+  if (!s) return;
+  exactKeys("escrow", s, [
+    "amount", "description", "engagement_id", "flags", "milestones", "platform_fee", "receiver_memo", "roles", "title",
+    "trustline",
+  ], reasons);
+  scEq("escrow.amount", s.amount, sc.i128(exp.amount), reasons);
+  scEq("escrow.platform_fee", s.platform_fee, sc.u32(exp.platformFeeBps), reasons);
+  scEq("escrow.receiver_memo", s.receiver_memo, sc.u32(0), reasons);
+  scEq("escrow.engagement_id", s.engagement_id, sc.string(exp.engagementId), reasons);
+  scEq("escrow.title", s.title, sc.string(exp.title), reasons);
+  scEq("escrow.description", s.description, sc.string(exp.description), reasons);
 
-  const trustline = asRecord(s.trustline);
-  eq("escrow.trustline.address", trustline?.address, exp.tokenContractId, reasons);
-  if (trustline && Object.keys(trustline).some((k) => k !== "address")) reasons.push("unexpected escrow.trustline fields");
-
-  const roles = asRecord(s.roles);
-  if (!roles) {
-    reasons.push("escrow.roles missing");
-  } else {
-    for (const [ours, theirs] of ROLE_KEYS) eq(`escrow.roles.${theirs}`, roles[theirs], exp.roles[ours], reasons);
-    const extraRoles = Object.keys(roles).filter((k) => !ROLE_KEYS.some(([, t]) => t === k));
-    if (extraRoles.length) reasons.push(`unexpected escrow roles: ${extraRoles.join(", ")}`);
+  const trustline = struct(s.trustline, "escrow.trustline", reasons);
+  if (trustline) {
+    exactKeys("escrow.trustline", trustline, ["address"], reasons);
+    scEq("escrow.trustline.address", trustline.address, sc.address(exp.tokenContractId), reasons);
   }
 
-  const ms = s.milestones;
+  const roles = struct(s.roles, "escrow.roles", reasons);
+  if (roles) {
+    exactKeys("escrow.roles", roles, ROLE_KEYS.map(([, t]) => t), reasons);
+    for (const [ours, theirs] of ROLE_KEYS) scEq(`escrow.roles.${theirs}`, roles[theirs], sc.address(exp.roles[ours]), reasons);
+  }
+
+  const ms = (s.milestones as { vec?: unknown } | undefined)?.vec;
   if (!Array.isArray(ms) || ms.length !== exp.milestones.length) {
     reasons.push(`escrow has ${Array.isArray(ms) ? ms.length : "no"} milestones, expected ${exp.milestones.length}`);
   } else {
     ms.forEach((m, i) => {
-      const r = asRecord(m);
-      eq(`milestone ${i} description`, r?.description, exp.milestones[i], reasons);
+      const r = struct(m, `milestone ${i}`, reasons);
+      if (!r) return;
+      exactKeys(`milestone ${i}`, r, ["approved", "description", "evidence", "status"], reasons);
+      scEq(`milestone ${i} description`, r.description, sc.string(exp.milestones[i]!), reasons);
       if (initial) {
-        eq(`milestone ${i} status`, r?.status, "pending", reasons);
-        eq(`milestone ${i} evidence`, r?.evidence, "", reasons);
-        eq(`milestone ${i} approved`, r?.approved, false, reasons);
+        scEq(`milestone ${i} status`, r.status, sc.string("pending"), reasons);
+        scEq(`milestone ${i} evidence`, r.evidence, sc.string(""), reasons);
+        scEq(`milestone ${i} approved`, r.approved, sc.bool(false), reasons);
       }
     });
   }
-  if (initial) {
-    const flags = asRecord(s.flags);
-    if (!flags || Object.values(flags).some((f) => f !== false)) reasons.push("escrow flags must all be false at deploy");
+  const flags = struct(s.flags, "escrow.flags", reasons);
+  if (flags) {
+    exactKeys("escrow.flags", flags, ["disputed", "released", "resolved"], reasons);
+    for (const [k, v] of Object.entries(flags)) {
+      if (initial) scEq(`escrow.flags.${k}`, v, sc.bool(false), reasons);
+      else if (typeof v.bool !== "boolean") reasons.push(`escrow.flags.${k} is not a bool`);
+    }
   }
 }
 
 function checkDistributions(value: unknown, expected: { address: string; amount: bigint }[], reasons: string[]): void {
-  const map = asRecord(value);
-  if (!map) {
+  const entries = (value as { map?: unknown } | undefined)?.map;
+  if (!Array.isArray(entries)) {
     reasons.push("distributions argument is not a map");
     return;
   }
-  const want = new Map<string, bigint>();
-  for (const d of expected) {
-    if (want.has(d.address)) reasons.push(`intent lists ${d.address} twice`);
-    want.set(d.address, d.amount);
+  const want = new Map(expected.map((d) => [d.address, d.amount] as const));
+  const seen = new Set<string>();
+  for (const e of entries as { key?: { address?: unknown }; val?: Sc }[]) {
+    const addr = e.key?.address;
+    if (typeof addr !== "string") {
+      reasons.push(`distribution key ${canon(e.key)} is not an address`);
+      continue;
+    }
+    if (seen.has(addr)) reasons.push(`distribution to ${addr} appears twice`);
+    seen.add(addr);
+    const amount = want.get(addr);
+    if (amount === undefined) reasons.push(`unexpected distribution to ${addr}`);
+    else scEq(`distribution to ${addr}`, e.val, sc.i128(amount), reasons);
   }
-  for (const [addr, amount] of Object.entries(map)) {
-    if (!want.has(addr)) reasons.push(`unexpected distribution to ${addr}`);
-    else eqInt(`distribution to ${addr}`, amount, want.get(addr)!, reasons);
-  }
-  for (const addr of want.keys()) if (!(addr in map)) reasons.push(`distribution to ${addr} missing`);
+  for (const addr of want.keys()) if (!seen.has(addr)) reasons.push(`distribution to ${addr} missing`);
 }
 
 // ---- small helpers ----
@@ -509,31 +621,47 @@ function argCount(args: unknown[], n: number, reasons: string[]): boolean {
   return false;
 }
 
+/** Typed comparison of one ScVal: the type arm and the value must both match. */
+function scEq(label: string, actual: unknown, expected: Sc, reasons: string[]): void {
+  if (same(actual, expected)) return;
+  const [eArm, eVal] = Object.entries(expected)[0]!;
+  const aEntries = actual && typeof actual === "object" && !Array.isArray(actual) ? Object.entries(actual) : [];
+  if (aEntries.length !== 1 || aEntries[0]![0] !== eArm) {
+    reasons.push(`${label} has type ${aEntries.map(([k]) => k).join(",") || typeof actual}, expected ${eArm}`);
+    return;
+  }
+  reasons.push(`${label} is ${show(aEntries[0]![1])}, expected ${show(eVal)}`);
+}
+
+const INT_ARMS = new Set(["u32", "i32", "u64", "i64", "u128", "i128", "u256", "i256", "timepoint", "duration"]);
+
+/** Normalizes integer arms to decimal strings so `{u32: 1}` and `{u32: "1"}` compare equal. */
+function normalize(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(normalize);
+  if (v && typeof v === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v).sort(([p], [q]) => (p < q ? -1 : p > q ? 1 : 0))) {
+      out[k] = INT_ARMS.has(k) && (typeof x === "number" || typeof x === "string" || typeof x === "bigint")
+        ? String(x)
+        : k === "bytes" && typeof x === "string"
+          ? x.toLowerCase()
+          : normalize(x);
+    }
+    return out;
+  }
+  return v;
+}
+
+function same(a: unknown, b: unknown): boolean {
+  return a !== undefined && canon(normalize(a)) === canon(normalize(b));
+}
+
 function eq(label: string, actual: unknown, expected: unknown, reasons: string[]): void {
   if (actual !== expected) reasons.push(`${label} is ${show(actual)}, expected ${show(expected)}`);
 }
 
-function eqInt(label: string, actual: unknown, expected: bigint | number, reasons: string[]): void {
-  const ok =
-    (typeof actual === "bigint" || (typeof actual === "number" && Number.isInteger(actual))) &&
-    BigInt(actual) === BigInt(expected);
-  if (!ok) reasons.push(`${label} is ${show(actual)}, expected ${show(expected)}`);
-}
-
-function asRecord(v: unknown): Record<string, unknown> | null {
-  return v !== null && typeof v === "object" && !Array.isArray(v) && !(v instanceof Uint8Array)
-    ? (v as Record<string, unknown>)
-    : null;
-}
-
-function hex(v: unknown): string | null {
-  return v instanceof Uint8Array ? Buffer.from(v).toString("hex") : null;
-}
-
 function canon(v: unknown): string {
-  return JSON.stringify(v, (_k, x: unknown) =>
-    typeof x === "bigint" ? `${x}n` : x instanceof Uint8Array ? `0x${Buffer.from(x).toString("hex")}` : x,
-  );
+  return JSON.stringify(v, (_k, x: unknown) => (typeof x === "bigint" ? x.toString() : x)) ?? "undefined";
 }
 
 function show(v: unknown): string {

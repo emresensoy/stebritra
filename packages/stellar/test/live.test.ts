@@ -1,20 +1,28 @@
 // Live, read-only checks. Run with STEBRITRA_LIVE_TESTS=1. Nothing here signs or submits a
-// transaction: Reflector reads are simulations, and the TW test only builds an unsigned deploy
-// transaction and reads the indexer.
+// transaction: Reflector and balance reads are simulations, chain checks are RPC reads, and the
+// TW tests only build unsigned deploy transactions and read the indexer.
 
 import { existsSync, readFileSync } from "node:fs";
-import { Networks } from "@stellar/stellar-sdk";
+import { StrKey } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import {
   ReflectorPriceClient,
   TESTNET,
+  TESTNET_TW,
   TrustlessWorkClient,
-  expectedEscrowFrom,
+  confirmTransaction,
+  deployIntent,
+  escrowContractIdFromDeploy,
+  readTokenBalance,
+  testnetRpc,
+  transactionHash,
   validateUnsignedXdr,
+  verifyEscrowInstance,
   type DeployEscrowInput,
 } from "../src/index.js";
 import { fixtures } from "./helpers.js";
 
+const P_BUYER = fixtures.parties.buyer;
 const LIVE = process.env.STEBRITRA_LIVE_TESTS === "1";
 const TW_ENV_FILE = "/root/secrets/stebritra/tw.env";
 
@@ -65,7 +73,12 @@ describe.skipIf(!LIVE)("live: Trustless Work testnet (build and read only)", () 
     expect(byId.get(fixtures.contractIds.happy)?.platformFeeBps).toBe(150);
   });
 
-  it("builds an unsigned deploy that passes validation (not signed, not submitted)", { timeout: 60_000 }, async () => {
+  // 669.2761006 USDC: Number("669.2761006") * 1e7 = 6692761005.999999, so a truncating converter
+  // would encode 6692761005. Observed 2026-12-04: TW encodes 6692761006 (exact).
+  it.each([12_345_678n, 6_692_761_006n])(
+    "builds an unsigned deploy of %s base units that passes validation (not signed, not submitted)",
+    { timeout: 60_000 },
+    async (amount) => {
     if (!cfg) throw new Error("TW config missing");
     const tw = new TrustlessWorkClient(cfg);
     const input: DeployEscrowInput = {
@@ -81,21 +94,46 @@ describe.skipIf(!LIVE)("live: Trustless Work testnet (build and read only)", () 
         disputeResolver: P.arbiter,
         receiver: P.seller,
       },
-      amount: 12_345_678n,
+      amount,
       platformFeeBps: 150,
       milestones: ["Deliver the item to the buyer"],
       trustline: { address: TESTNET.usdcIssuer, symbol: "USDC" },
     };
     const built = await tw.deploySingleRelease(input);
     if (!built.ok) throw new Error(`build failed: ${built.error.kind} ${built.error.message}`);
-    const result = validateUnsignedXdr(built.value.unsignedXdr, {
-      kind: "tw.deploy",
-      networkPassphrase: Networks.TESTNET,
-      source: P.admin,
-      factoryContractId: TESTNET.twEscrowFactoryId,
-      wasmHash: TESTNET.twEscrowWasmHash,
-      escrow: expectedEscrowFrom(input, TESTNET.usdcContractId),
+    const result = validateUnsignedXdr(built.value.unsignedXdr, deployIntent(input, TESTNET_TW));
+    expect(result.ok ? "ok" : result.reasons).toBe("ok");
+    const escrowId = escrowContractIdFromDeploy(built.value.unsignedXdr, TESTNET.networkPassphrase);
+    expect(StrKey.isValidContract(escrowId)).toBe(true);
+    },
+  );
+});
+
+describe.skipIf(!LIVE)("live: testnet chain reads (read-only)", () => {
+  const { server, reader } = testnetRpc();
+
+  it("the PoC escrow instance runs the pinned TW wasm", { timeout: 30_000 }, async () => {
+    expect(await verifyEscrowInstance(server, fixtures.contractIds.happy, TESTNET.twEscrowWasmHash)).toEqual({ ok: true });
+    expect(await verifyEscrowInstance(server, TESTNET.usdcContractId, TESTNET.twEscrowWasmHash)).toMatchObject({
+      ok: false,
+      kind: "wrong_executable",
     });
-    expect(result).toEqual({ ok: true });
+  });
+
+  it("confirms the PoC fund transaction by our own hash", { timeout: 30_000 }, async () => {
+    const fund = fixtures.steps.find((s) => s.scenario === "happy" && s.action === "fund")!;
+    const r = await confirmTransaction(server, transactionHash(fund.unsignedTransaction, TESTNET.networkPassphrase));
+    expect(r.status).toBe("success");
+  });
+
+  it("reads escrow USDC balances from the token contract", { timeout: 30_000 }, async () => {
+    for (const id of [fixtures.contractIds.happy, fixtures.contractIds.dispute]) {
+      const balance = await readTokenBalance(reader, TESTNET.usdcContractId, id);
+      console.log(`live balance ${id}: ${balance}`);
+      expect(balance).toBe(0n); // both PoC escrows were released / resolved
+    }
+    const buyer = await readTokenBalance(reader, TESTNET.usdcContractId, P_BUYER);
+    console.log(`live balance buyer: ${buyer}`);
+    expect(buyer >= 0n).toBe(true);
   });
 });

@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_TW_AMOUNT_BASE_UNITS,
   TESTNET,
+  TESTNET_TW,
   TrustlessWorkClient,
+  deployIntent,
   expectedEscrowFrom,
   fromTwAmount,
+  fundIntent,
   toTwAmount,
   type DeployEscrowInput,
 } from "../src/index.js";
@@ -13,10 +17,12 @@ const P = fixtures.parties;
 const BASE = "https://tw.example.test";
 const KEY = "test-key-not-a-secret";
 const CONTRACT = fixtures.contractIds.happy;
+const PARTIES = { buyer: P.buyer, seller: P.seller };
 
 interface Call {
   url: string;
   method: string;
+  redirect: string | undefined;
   headers: Record<string, string>;
   body: unknown;
 }
@@ -27,6 +33,7 @@ function mockFetch(respond: (call: Call) => Response | Promise<Response>) {
     const call: Call = {
       url: String(input),
       method: init?.method ?? "GET",
+      redirect: init?.redirect,
       headers: (init?.headers ?? {}) as Record<string, string>,
       body: init?.body ? JSON.parse(String(init.body)) : undefined,
     };
@@ -103,8 +110,17 @@ describe("amount conversion", () => {
     expect(fromTwAmount(-1)).toBeNull();
     expect(fromTwAmount(Number.NaN)).toBeNull();
   });
-  it("refuses amounts a double cannot carry exactly", () => {
+  it("refuses amounts a double cannot carry exactly, and negatives", () => {
     expect(toTwAmount(12_345_678_901_234_567_890n)).toBeNull();
+    expect(toTwAmount(MAX_TW_AMOUNT_BASE_UNITS + 1n)).toBeNull();
+    expect(toTwAmount(9_000_000_000_000_000n)).toBe(900_000_000);
+    expect(toTwAmount(MAX_TW_AMOUNT_BASE_UNITS)).toBeNull(); // 900719925.4740991 does not round-trip
+    expect(toTwAmount(-1n)).toBeNull();
+    expect(fromTwAmount(1e9)).toBeNull();
+    expect(fromTwAmount(900_000_000)).toBe(9_000_000_000_000_000n);
+  });
+  it("encodes the amount the reviewer flagged exactly (669.2761006)", () => {
+    expect(toTwAmount(6_692_761_006n)).toBe(669.2761006);
   });
 });
 
@@ -151,6 +167,8 @@ describe("TrustlessWorkClient builds", () => {
         { address: P.buyer, amount: 400_000_000n },
         { address: P.seller, amount: 600_000_000n },
       ],
+      parties: PARTIES,
+      escrowBalance: 1_000_000_000n,
     });
     // Same bodies the PoC sent (results/happy-*.json, results/dispute-*.json).
     expect(calls.map((c) => [c.url.slice(BASE.length), c.body])).toEqual([
@@ -175,6 +193,23 @@ describe("TrustlessWorkClient builds", () => {
       ],
     ]);
     expect(calls.every((c) => c.method === "POST")).toBe(true);
+    expect(calls.every((c) => c.redirect === "error")).toBe(true);
+  });
+
+  it("enforces the arbiter guard before calling resolve-dispute", async () => {
+    const { tw, calls } = client(() => built);
+    const base = { contractId: CONTRACT, disputeResolver: P.arbiter, parties: PARTIES, escrowBalance: 1_000_000_000n };
+    const cases = [
+      [{ address: P.arbiter, amount: 1_000_000_000n }],
+      [{ address: P.buyer, amount: 400_000_000n }, { address: P.seller, amount: 500_000_000n }],
+      [{ address: P.buyer, amount: 0n }, { address: P.seller, amount: 1_000_000_000n }],
+      [{ address: P.seller, amount: 500_000_000n }, { address: P.seller, amount: 500_000_000n }],
+    ];
+    for (const distributions of cases) {
+      const r = await tw.resolveDispute({ ...base, distributions });
+      expect(r).toMatchObject({ ok: false, error: { kind: "invalid_input", message: expect.stringMatching(/^arbiter guard/) } });
+    }
+    expect(calls).toHaveLength(0);
   });
 
   it("rejects invalid input without calling the API", async () => {
@@ -186,7 +221,13 @@ describe("TrustlessWorkClient builds", () => {
       await tw.approveMilestone({ contractId: CONTRACT, milestoneIndex: -1, approver: P.buyer }),
       await tw.deploySingleRelease({ ...deployInput, platformFeeBps: 1.5 }),
       await tw.deploySingleRelease({ ...deployInput, trustline: { address: TESTNET.usdcIssuer, symbol: "" } }),
-      await tw.resolveDispute({ contractId: CONTRACT, disputeResolver: P.arbiter, distributions: [] }),
+      await tw.resolveDispute({
+        contractId: CONTRACT,
+        disputeResolver: P.arbiter,
+        distributions: [],
+        parties: PARTIES,
+        escrowBalance: 1n,
+      }),
     ];
     for (const r of bad) expect(r.ok ? "ok" : r.error.kind).toBe("invalid_input");
     expect(calls).toHaveLength(0);
@@ -241,6 +282,16 @@ describe("TrustlessWorkClient helpers", () => {
     expect(calls[0]!.body).toEqual({ signedXdr: "AAAA-signed" });
   });
 
+  it("sendTransaction refuses a contract id other than the derived one", async () => {
+    const other = fixtures.contractIds.dispute;
+    const { tw } = client(() => json(201, { status: "SUCCESS", message: "sent", contractId: other }));
+    expect(await tw.sendTransaction("AAAA", { expectedContractId: CONTRACT })).toMatchObject({
+      ok: false,
+      error: { kind: "mismatch", details: { status: "SUCCESS", contractId: other } },
+    });
+    expect((await tw.sendTransaction("AAAA", { expectedContractId: other })).ok).toBe(true);
+  });
+
   it("sendTransaction maps FAILED to a typed error", async () => {
     const { tw } = client(() => json(201, { status: "FAILED", message: "tx_bad_seq" }));
     expect(await tw.sendTransaction("AAAA")).toMatchObject({ ok: false, error: { kind: "failed", message: "tx_bad_seq" } });
@@ -277,6 +328,46 @@ describe("TrustlessWorkClient helpers", () => {
       const r = await tw.getEscrowsByContractIds([CONTRACT]);
       expect(r.ok ? "ok" : r.error.kind).toBe("invalid_response");
     }
+  });
+
+  it("getEscrowsByContractIds drops escrows that were not requested", async () => {
+    const stranger = { ...indexerEscrow, contractId: fixtures.contractIds.dispute, roles: { ...indexerEscrow.roles, receiver: "junk" } };
+    const { tw } = client(() => json(200, [stranger, indexerEscrow]));
+    const r = await tw.getEscrowsByContractIds([CONTRACT]);
+    expect(r.ok && r.value.map((e) => e.contractId)).toEqual([CONTRACT]);
+  });
+
+  it("getEscrowsByContractIds refuses role and trustline values that are not Stellar addresses", async () => {
+    const bad = [
+      { ...indexerEscrow, roles: { ...indexerEscrow.roles, receiver: "evil" } },
+      { ...indexerEscrow, trustline: { ...indexerEscrow.trustline, address: "USDC" } },
+      { ...indexerEscrow, trustline: { ...indexerEscrow.trustline, contractId: P.buyer } },
+    ];
+    for (const e of bad) {
+      const { tw } = client(() => json(200, [e]));
+      const r = await tw.getEscrowsByContractIds([CONTRACT]);
+      expect(r.ok ? "ok" : r.error.kind).toBe("invalid_response");
+    }
+  });
+
+  it("deployIntent and fundIntent pin the wasm hash and carry the full terms", () => {
+    const d = deployIntent(deployInput, TESTNET_TW);
+    expect(d).toMatchObject({
+      kind: "tw.deploy",
+      source: P.admin,
+      factoryContractId: TESTNET.twEscrowFactoryId,
+      wasmHash: TESTNET.twEscrowWasmHash,
+      escrow: expectedEscrowFrom(deployInput, TESTNET.usdcContractId),
+    });
+    expect(fundIntent(deployInput, CONTRACT, TESTNET_TW)).toEqual({
+      kind: "tw.fund",
+      networkPassphrase: TESTNET.networkPassphrase,
+      source: P.buyer,
+      contractId: CONTRACT,
+      amount: 293_696_260n,
+      tokenContractId: TESTNET.usdcContractId,
+      escrow: expectedEscrowFrom(deployInput, TESTNET.usdcContractId),
+    });
   });
 
   it("expectedEscrowFrom mirrors the deploy input", () => {

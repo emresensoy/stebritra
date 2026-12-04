@@ -37,7 +37,19 @@ export interface UsdcQuote {
   usdc: OraclePrice | null;
 }
 
-export type PriceErrorKind = "unsupported_currency" | "invalid_amount" | "missing" | "stale" | "rpc" | "invalid_response";
+/**
+ * `out_of_bounds`: USDC/USD outside the safety band. `price_jump`: a fiat price moved more than the
+ * allowed share from the last accepted price for that currency within the window.
+ */
+export type PriceErrorKind =
+  | "unsupported_currency"
+  | "invalid_amount"
+  | "missing"
+  | "stale"
+  | "rpc"
+  | "invalid_response"
+  | "out_of_bounds"
+  | "price_jump";
 
 export interface PriceError {
   kind: PriceErrorKind;
@@ -155,7 +167,18 @@ export interface ReflectorPriceClientOptions {
   maxAgeSeconds?: number;
   /** In-memory price cache. Default 60 s. */
   cacheTtlMs?: number;
-  /** Clock in ms (cache and staleness). Default `Date.now`. */
+  /** Oracle `decimals()` cache. Default 1 h. */
+  decimalsTtlMs?: number;
+  /**
+   * Safety band for USDC/USD in basis points of 1 USD. Default 9500–10500 (0.95–1.05). Outside it
+   * the quote is refused (`out_of_bounds`). Inside it the conversion still divides by the oracle price.
+   */
+  usdcBoundsBps?: { min: number; max: number };
+  /** Refuse a fiat price that moved more than this (bps) from the last accepted one. Default 1000 (10 %). */
+  maxFxMoveBps?: number;
+  /** How long an accepted fiat price is the reference for `maxFxMoveBps`. Default 1 h. */
+  fxMoveWindowMs?: number;
+  /** Clock in ms (caches, staleness, move window). Default `Date.now`. */
   nowMs?: () => number;
 }
 
@@ -170,9 +193,15 @@ export class ReflectorPriceClient {
   readonly #usdcId: string;
   readonly #maxAge: number;
   readonly #ttl: number;
+  readonly #decimalsTtl: number;
+  readonly #usdcBounds: { min: number; max: number };
+  readonly #maxMoveBps: number;
+  readonly #moveWindow: number;
   readonly #now: () => number;
-  readonly #decimals = new Map<string, Promise<number>>();
+  readonly #decimals = new Map<string, { at: number; value: Promise<number> }>();
   readonly #prices = new Map<string, { at: number; value: Promise<OraclePrice | null> }>();
+  /** Last accepted fiat price per currency, the reference for the move check. */
+  readonly #accepted = new Map<string, { price: OraclePrice; at: number }>();
 
   constructor(options: ReflectorPriceClientOptions = {}) {
     this.#reader = options.reader ?? new SorobanSimulationReader();
@@ -180,6 +209,10 @@ export class ReflectorPriceClient {
     this.#usdcId = options.usdcOracleId ?? REFLECTOR_MAINNET.usdcOracleId;
     this.#maxAge = options.maxAgeSeconds ?? 900;
     this.#ttl = options.cacheTtlMs ?? 60_000;
+    this.#decimalsTtl = options.decimalsTtlMs ?? 3_600_000;
+    this.#usdcBounds = options.usdcBoundsBps ?? { min: 9_500, max: 10_500 };
+    this.#maxMoveBps = options.maxFxMoveBps ?? 1_000;
+    this.#moveWindow = options.fxMoveWindowMs ?? 3_600_000;
     this.#now = options.nowMs ?? Date.now;
   }
 
@@ -203,6 +236,32 @@ export class ReflectorPriceClient {
     if (!fx.ok) return fx;
     const usdc = await this.freshPrice(this.#usdcId, SETTLEMENT_CURRENCY);
     if (!usdc.ok) return usdc;
+
+    // Safety bounds (not a pricing rule): USDC/USD band and fiat move since the last accepted price.
+    const one = 10n ** BigInt(usdc.price.decimals);
+    const usdcBps = usdc.price.raw * 10_000n;
+    if (usdcBps < BigInt(this.#usdcBounds.min) * one || usdcBps > BigInt(this.#usdcBounds.max) * one) {
+      return err(
+        "out_of_bounds",
+        `USDC/USD ${usdc.price.raw}e-${usdc.price.decimals} outside ${this.#usdcBounds.min}-${this.#usdcBounds.max} bps`,
+      );
+    }
+    const now = this.#now();
+    const ref = this.#accepted.get(fiatCode);
+    if (ref && now - ref.at <= this.#moveWindow) {
+      const d = Math.max(ref.price.decimals, fx.price.decimals);
+      const prev = ref.price.raw * 10n ** BigInt(d - ref.price.decimals);
+      const cur = fx.price.raw * 10n ** BigInt(d - fx.price.decimals);
+      const diff = cur > prev ? cur - prev : prev - cur;
+      if (diff * 10_000n > BigInt(this.#maxMoveBps) * prev) {
+        return err(
+          "price_jump",
+          `${fiatCode} moved from ${ref.price.raw} to ${fx.price.raw} (more than ${this.#maxMoveBps} bps) within ${this.#moveWindow} ms`,
+        );
+      }
+    }
+    this.#accepted.set(fiatCode, { price: fx.price, at: now });
+
     const fiatDecimals = minorUnits(fiatCode);
     const num = fiatMinor * fx.price.raw * 10n ** BigInt(usdc.price.decimals) * 10n ** BigInt(USDC_DECIMALS);
     const den = 10n ** BigInt(fiatDecimals) * 10n ** BigInt(fx.price.decimals) * usdc.price.raw;
@@ -256,19 +315,21 @@ export class ReflectorPriceClient {
   }
 
   #oracleDecimals(oracleId: string): Promise<number> {
-    let p = this.#decimals.get(oracleId);
-    if (!p) {
-      p = this.#reader.read(oracleId, "decimals", []).then((v) => {
-        const n = typeof v === "bigint" ? Number(v) : v;
-        if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_ORACLE_DECIMALS) {
-          throw new ContractReadError("invalid_response", `bad decimals ${String(v)} for ${oracleId}`);
-        }
-        return n;
-      });
-      this.#decimals.set(oracleId, p);
-      p.catch(() => this.#decimals.delete(oracleId));
-    }
-    return p;
+    const now = this.#now();
+    const hit = this.#decimals.get(oracleId);
+    if (hit && now - hit.at < this.#decimalsTtl) return hit.value;
+    const value = this.#reader.read(oracleId, "decimals", []).then((v) => {
+      const n = typeof v === "bigint" ? Number(v) : v;
+      if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_ORACLE_DECIMALS) {
+        throw new ContractReadError("invalid_response", `bad decimals ${String(v)} for ${oracleId}`);
+      }
+      return n;
+    });
+    this.#decimals.set(oracleId, { at: now, value });
+    value.catch(() => {
+      if (this.#decimals.get(oracleId)?.value === value) this.#decimals.delete(oracleId);
+    });
+    return value;
   }
 }
 
