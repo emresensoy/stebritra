@@ -29,3 +29,20 @@ Confirmed decisions only. Architecture-level decisions also get an ADR in `docs/
 | D-020 | 2026-12-04 | Demo story for the device wallet (D-019): **"the gateway that cannot be cloned or drained"** — a machine's company card. The gateway pays its own costs in USDC from its Soroban wallet, signed by the secure element; the owner sets per-payment, daily and payee limits (shown in local currency via Reflector); a copied SD card cannot sign; over-limit or unknown-payee payments are rejected on-chain; a lost device is revoked with `rotate_key` and emptied with `withdraw`. Bonus tools: Smart Wallets + Reflector. The wallet contract will accept both P-256 (ATECC608A) and Ed25519 signers so the NXP SE050C1 board (arriving next week; Ed25519 and NXP attestation to be verified on the board) can join as a second gateway. A Trustless Work add-on is optional, only if time allows. | Owner, 2026-12-04. Chosen over pay-per-packet relay (chip signs only receipts; overlaps Helium) and cold-chain escrow (TW approver must be a G-account; close to the paused marketplace). Testnet PoC 2026-12-04 already works with the ATECC608A. |
 | D-021 | 2026-12-04 | The name stays **Stebritra** (domain, mail, site ready); the tagline changes to "Wallets for machines". The device wallet lives in the same `stebritra` repository: `contracts/device-wallet` (Soroban), `apps/web` (owner panel), `apps/api`, `device/` (gateway software). Marketplace code is removed; identity and wallet code stay for the panel. | Owner, 2026-12-04. |
 | D-022 | 2026-12-04 | Demo flow: Heltec HTCC-AB02S (TTN `wl55-buton/heltec-ab02s`) button → LoRa → HT-M2808 gateway (TTN, not ChirpStack) → the gateway buys storage of the record from the Stebritra data service, signing the USDC transfer with its ATECC608A; the service relays it (fee sponsor, x402-style) → result downlink to the Heltec screen. Long press = "hacked firmware" asking for a large payment to a stranger, rejected on-chain. Protocols: `docs/protocol/lora-payload.md`, `docs/protocol/gateway-api.md`. The owner keeps the full-scope TTN API key (`/root/secrets/stebritra/ttn.env`) and asked that it be used for everything. | Owner, 2026-12-04. Owner builds the Heltec firmware. |
+
+## D-023 Owner panel signs with Freighter (2026-12-04)
+
+Decision (owner): the wallet owner signs owner actions in the browser with Freighter. The server
+never holds the device wallet's owner key.
+
+- Ownership is on-chain. The panel lists the device wallets whose `info().owner` is the connected
+  Freighter address. The demo wallet moves from the PoC owner key to the owner's Freighter address with
+  `propose_owner` (PoC key) and `accept_owner` (signed in the panel).
+- Owner actions: `set_policy`, `revoke_key`, `withdraw`, `accept_owner`. The server builds and
+  simulates an unsigned transaction with the owner as source, Freighter signs, and the server
+  submits it. The owner's account pays the fee. The server adds no signature.
+- Limits are entered in TRY or CLP and converted to USDC with Reflector (D-017) when they are set.
+  The chain stores USDC only.
+- The service records rejected relay attempts, so the panel can show blocked payments next to
+  paid ones.
+- Rejected: custodial owner key on the server (simpler demo, but the server could drain wallets).
