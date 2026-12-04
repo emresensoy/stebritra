@@ -76,6 +76,7 @@ End state:
 - [V] Rejected attempts fail in simulation, so they never reach the ledger and cost nothing.
   - Submitting the transaction anyway would fail on-chain the same way. This could be shown once for the video.
 - [V] stellar-cli 30 needs `--no-default-features` on this server (`libdbus-sys` fails to build without libdbus headers).
+
 ## Results with the ATECC608A (same wallet, same day)
 
 The chip's public key was read with `stebritra-hw pubkey` and matches the recorded fingerprint
