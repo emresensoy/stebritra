@@ -3,7 +3,7 @@
 | Item | Value |
 |---|---|
 | Google Cloud project | `stebritra` (number 755896772880), separate from other projects |
-| Consent screen | App name Stebritra, External, published (scopes `openid email profile` only, no verification needed) |
+| Consent screen | App name SteBriTra, External, published (scopes `openid email profile` only, no verification needed) |
 | App domain | home `https://stebritra.com/`, privacy `https://stebritra.com/privacy/`, terms `https://stebritra.com/terms/`; authorized domain `stebritra.com` |
 | Client | Web application `stebritra web`, id `755896772880-oi3uif751p64k49503vtiuta6ek00ugu.apps.googleusercontent.com` |
 | JavaScript origin | `https://app.stebritra.com` |

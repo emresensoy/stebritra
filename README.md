@@ -1,4 +1,4 @@
-# Stebritra — Wallets for machines
+# SteBriTra — Wallets for machines
 
 A machine gets its own Soroban smart wallet on Stellar. The demo machine is a LoRaWAN gateway
 (Heltec HT-M2808) with an ATECC608A secure element: its P-256 key lives only in the chip and is the
@@ -21,7 +21,7 @@ Built for the Stellar "Build Your Bridge" hackathon (Rise In, Chile and Türkiye
 ## Why
 
 Machines buy storage, data and connectivity in tiny amounts, all day. A software key on the device
-can be copied with the SD card, and compromised software spends whatever it can reach. Stebritra
+can be copied with the SD card, and compromised software spends whatever it can reach. SteBriTra
 splits the problem in two:
 
 - **the key** never leaves the secure element, so a clone cannot sign;
@@ -36,7 +36,7 @@ through WebAuthn passkeys, plus Ed25519
 ## Demo (testnet, real hardware)
 
 Heltec HTCC-AB02S LoRa button → HT-M2808 gateway (ATECC608A) → The Things Network → gateway daemon
-→ Stebritra relay → Stellar testnet. Wallet policy: 1 USDC per payment, 5 USDC per day, payees =
+→ SteBriTra relay → Stellar testnet. Wallet policy: 1 USDC per payment, 5 USDC per day, payees =
 the data service only. Full log: [docs/demo/2026-12-04-first-hardware-run.md](docs/demo/2026-12-04-first-hardware-run.md).
 
 | Scene | What happens | Result | Evidence |
@@ -56,7 +56,7 @@ flowchart LR
   subgraph G["Gateway (HT-M2808)"]
     D["stebritra-gateway<br/>daemon"] -- "sign SHA-256 digest" --> SE["ATECC608A<br/>P-256 key"]
   end
-  G -- "quote, signed auth entry" --> R["Stebritra API<br/>data service + relay<br/>(fee sponsor)"]
+  G -- "quote, signed auth entry" --> R["SteBriTra API<br/>data service + relay<br/>(fee sponsor)"]
   R -- "invokeHostFunction<br/>(relay pays fee)" --> W["Device wallet<br/>(Soroban custom account)<br/>__check_auth: key + limits"]
   W -- "USDC transfer" --> P["Payee<br/>(data service)"]
   R -. "LoRa downlink: result" .-> S
@@ -86,8 +86,8 @@ docs/research            research notes
 ```
 
 The chip CLI the daemon calls (`stebritra-hw sign-digest`, a read/sign-only tool for the ATECC608A)
-comes from the separate Stebritra Device Agent project and is not part of this repository.
-Stebritra started as an escrow marketplace; that product was dropped and its code removed. Its
+comes from the separate SteBriTra Device Agent project and is not part of this repository.
+SteBriTra started as an escrow marketplace; that product was dropped and its code removed. Its
 design is kept in `docs/architecture/` and `docs/adr/`.
 
 ## How it works
@@ -140,7 +140,7 @@ Protocol: [docs/protocol/owner-api.md](docs/protocol/owner-api.md).
 | A device may only call `transfer` on the wallet's token, from the wallet | wallet contract |
 | Payee allow-list, per-payment cap, daily cap (UTC day) | wallet contract |
 | Limits, payees, key rotation/revocation, withdrawal, upgrade, ownership hand-over: owner only | wallet contract (`owner.require_auth()`) |
-| Early signature check, invoice matching, signature expiry window, rate limits, fee cap | Stebritra service (saves fees and gives clear errors; not a security boundary) |
+| Early signature check, invoice matching, signature expiry window, rate limits, fee cap | SteBriTra service (saves fees and gives clear errors; not a security boundary) |
 
 Threat cases:
 
@@ -151,7 +151,7 @@ Threat cases:
 - **Stolen or lost device:** the owner calls `revoke_key` (every device payment then fails with
   `KeyRevoked`) and `withdraw`s the balance. After a compromise, rotate to a **new** key: entries the
   old key pre-signed become valid again if the same key returns.
-- **Compromised Stebritra server:** holds no owner key and no device key, so it cannot move funds on
+- **Compromised SteBriTra server:** holds no owner key and no device key, so it cannot move funds on
   its own. It can refuse to relay, and it could offer the owner a bad transaction to sign; Freighter
   shows every owner transaction before it is signed. A device payment needs a chip signature, and the
   chain checks the limits regardless of who submits.

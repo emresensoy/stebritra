@@ -1,6 +1,6 @@
-# Stebritra — Architecture (v0.2, 2026-12-04)
+# SteBriTra — Architecture (v0.2, 2026-12-04)
 
-Stebritra gives a machine its own wallet on Stellar. The device key lives in a secure element, the
+SteBriTra gives a machine its own wallet on Stellar. The device key lives in a secure element, the
 wallet is a Soroban smart account, and the owner's limits are enforced by the chain. This document
 describes the current system. Earlier drafts (an escrow marketplace with platform-managed user
 wallets) are in the git history and in `docs/decisions` (D-019 to D-023 record the change).
@@ -13,10 +13,10 @@ Testnet only. Not audited.
 |---|---|---|---|
 | Device wallet contract | `contracts/device-wallet` | Stellar (Soroban) | Smart account. `__check_auth` verifies the device signature (P-256 via `secp256r1_verify`, or Ed25519) and enforces the owner's policy: per-payment cap, daily budget (UTC day), payee allow-list (≤ 20). Owner functions: `set_policy`, `revoke_key`, `rotate_key`, `withdraw`, `propose_owner`/`accept_owner`, `upgrade`. Read-only: `info`, `key`, `preflight`. |
 | Gateway daemon | `device/gateway` | LoRa gateway (HT-M2808, ATECC608A) | Reads sensor uplinks from The Things Network (MQTT), buys data storage for each reading, has the secure element sign the Soroban authorization payload, sends it to the relay, and answers the sensor with a LoRa downlink. |
-| API | `apps/api` (NestJS) | Stebritra server | Data hub (`/v1/data/quote`, `/v1/relay`, `/v1/data/declined`, `/v1/data`), owner API (`/v1/owner/*`, `/v1/wallets/*`, `/v1/fx`), sign-in (email link, Google), audit log, email outbox. |
-| Web | `apps/web` (Next.js) | Stebritra server | Owner panel (`/panel`, Freighter) and sign-in pages. |
+| API | `apps/api` (NestJS) | SteBriTra server | Data hub (`/v1/data/quote`, `/v1/relay`, `/v1/data/declined`, `/v1/data`), owner API (`/v1/owner/*`, `/v1/wallets/*`, `/v1/fx`), sign-in (email link, Google), audit log, email outbox. |
+| Web | `apps/web` (Next.js) | SteBriTra server | Owner panel (`/panel`, Freighter) and sign-in pages. |
 | Shared packages | `packages/stellar`, `packages/shared` | API, web | Reflector price reads (TRY/CLP → USDC), money helpers. |
-| Database | PostgreSQL (Prisma) | Stebritra server | Devices, invoices, data records, relay attempts, users, sessions, audit log, email outbox. No keys. |
+| Database | PostgreSQL (Prisma) | SteBriTra server | Devices, invoices, data records, relay attempts, users, sessions, audit log, email outbox. No keys. |
 
 ## 2. Payment flow (one sensor reading)
 
@@ -61,7 +61,7 @@ no signature.
 | Only `transfer` on the wallet's token, from the wallet | wallet contract |
 | Payee allow-list, per-payment cap, daily budget | wallet contract |
 | Limits, payees, key revoke/restore, withdraw, ownership | wallet contract, owner signature only |
-| Invoice matching, rate limits, early signature check, fee caps | Stebritra service (convenience and abuse protection, not the security boundary) |
+| Invoice matching, rate limits, early signature check, fee caps | SteBriTra service (convenience and abuse protection, not the security boundary) |
 | Quote sanity, preflight before signing, exact-entry check | gateway daemon |
 
 Threat cases covered in the demo (`docs/demo/2026-12-04-first-hardware-run.md`):

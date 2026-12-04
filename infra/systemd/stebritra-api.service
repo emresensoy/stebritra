@@ -1,5 +1,5 @@
 [Unit]
-Description=Stebritra API (127.0.0.1:3111)
+Description=SteBriTra API (127.0.0.1:3111)
 After=network-online.target docker.service
 Wants=network-online.target
 

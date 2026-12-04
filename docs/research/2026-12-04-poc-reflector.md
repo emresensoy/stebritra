@@ -57,7 +57,7 @@ Beam contracts (faster updates, paid per asset in XRF) also exist. They are not 
   - 1500.00 TRY × 0.01960875532923 USD/TRY ÷ 1.00148 USD/USDC = **29.3696260 USDC** (`293696260` base units)
   - 250.00 BRL = 44.3629507 USDC
 
-## Implications for Stebritra
+## Implications for SteBriTra
 
 1. If price display uses the testnet oracle, TRY and CLP listings are impossible during the hackathon.
    The escrow runs on testnet, but the price lock in `pricing` is off-chain (the backend locks the USDC

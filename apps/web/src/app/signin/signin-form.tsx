@@ -44,7 +44,7 @@ export function SignInForm() {
     if (res.ok) {
       setState({ kind: "sent", email: address });
     } else if (res.status === 0) {
-      setState({ kind: "error", message: "Could not reach Stebritra. Check your connection and try again." });
+      setState({ kind: "error", message: "Could not reach SteBriTra. Check your connection and try again." });
     } else if (res.status === 429) {
       setState({ kind: "error", message: "Too many sign-in requests. Wait a few minutes and try again." });
     } else if (res.status === 400) {

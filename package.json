@@ -1,7 +1,7 @@
 {
   "name": "stebritra",
   "private": true,
-  "description": "Stebritra: wallets for machines on Stellar (Soroban), built for the Build Your Bridge hackathon",
+  "description": "SteBriTra: wallets for machines on Stellar (Soroban), built for the Build Your Bridge hackathon",
   "packageManager": "pnpm@12.26.0",
   "engines": { "node": ">=24" },
   "scripts": {

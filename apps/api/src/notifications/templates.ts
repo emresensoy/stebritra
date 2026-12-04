@@ -12,16 +12,16 @@ export const TEMPLATES = {
   'magic-link': (raw: unknown): RenderedEmail => {
     const d = MagicLinkData.parse(raw);
     return {
-      subject: 'Your Stebritra sign-in link',
+      subject: 'Your SteBriTra sign-in link',
       text: [
-        'Use this link to sign in to Stebritra:',
+        'Use this link to sign in to SteBriTra:',
         '',
         d.url,
         '',
         'The link works once and expires in 15 minutes.',
         'If you did not ask to sign in, you can ignore this email.',
         '',
-        '— Stebritra',
+        '— SteBriTra',
       ].join('\n'),
     };
   },

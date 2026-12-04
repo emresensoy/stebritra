@@ -7,7 +7,7 @@ const linkData = (expiresAt = future()) => ({ url: 'https://app.example/auth/ver
 describe('templates', () => {
   it('renders the magic-link email as short plain English text with the link', () => {
     const { subject, text } = renderEmail('magic-link', linkData());
-    expect(subject).toBe('Your Stebritra sign-in link');
+    expect(subject).toBe('Your SteBriTra sign-in link');
     expect(text).toContain('https://app.example/auth/verify?token=abc');
     expect(text).toContain('15 minutes');
     expect(text).not.toMatch(/<[a-z]/i);
@@ -39,7 +39,7 @@ describe('OutboxSender', () => {
     const $queryRaw = vi.fn().mockResolvedValue([]);
     for (const r of rows) $queryRaw.mockResolvedValueOnce([r]);
     const prisma = { $queryRaw, emailOutbox: { update: vi.fn().mockResolvedValue({}) } };
-    const env = { MAIL_FROM: 'Stebritra <noreply@stebritra.com>', EMAIL_MAX_ATTEMPTS: 3, EMAIL_POLL_INTERVAL_MS: 1000 };
+    const env = { MAIL_FROM: 'SteBriTra <noreply@stebritra.com>', EMAIL_MAX_ATTEMPTS: 3, EMAIL_POLL_INTERVAL_MS: 1000 };
     const sender = new OutboxSender(prisma as never, { send }, env as never);
     return { sender, prisma, send };
   }
@@ -55,7 +55,7 @@ describe('OutboxSender', () => {
     const { sender, prisma, send } = setup([row(1)]);
     await expect(sender.processBatch()).resolves.toEqual({ sent: 1, retried: 0, failed: 0 });
     expect(send).toHaveBeenCalledWith(
-      expect.objectContaining({ from: 'Stebritra <noreply@stebritra.com>', to: 'a@example.com', subject: 'Your Stebritra sign-in link' }),
+      expect.objectContaining({ from: 'SteBriTra <noreply@stebritra.com>', to: 'a@example.com', subject: 'Your SteBriTra sign-in link' }),
     );
     const upd = prisma.emailOutbox.update.mock.calls[0]![0];
     expect(upd.data).toMatchObject({ status: 'sent', data: {}, lastError: null });

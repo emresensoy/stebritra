@@ -9,7 +9,7 @@ export function AuthShell({ title, children }: { title: string; children: React.
         href="/"
         className="mb-8 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
       >
-        <Image src="/logo.svg" alt="Stebritra home" width={170} height={60} priority />
+        <Image src="/logo.svg" alt="SteBriTra home" width={170} height={60} priority />
       </Link>
       <section
         aria-labelledby="auth-title"

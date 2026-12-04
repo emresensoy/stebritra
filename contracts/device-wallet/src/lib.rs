@@ -1,4 +1,4 @@
-//! Stebritra device wallet: a Soroban smart wallet whose signer is a key inside a secure element
+//! SteBriTra device wallet: a Soroban smart wallet whose signer is a key inside a secure element
 //! (ATECC608A: P-256; NXP SE050: P-256 or Ed25519). The key never leaves the chip, so a copied
 //! device cannot pay. The owner sets limits that the chain enforces even if the device's software
 //! is compromised:

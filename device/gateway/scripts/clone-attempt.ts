@@ -2,7 +2,7 @@
 // (software and /etc/stebritra/gateway.env) to another machine. The device key lives only in the
 // ATECC608A, so the clone signs with the only key it can make, a fresh software P-256 key.
 //
-//   A. Through the Stebritra service: quote → recording simulation → sign → POST /v1/relay.
+//   A. Through the SteBriTra service: quote → recording simulation → sign → POST /v1/relay.
 //      Expected: 400 invalid_entry / bad_signature (the service checks the device signature).
 //   B. Without the service: the clone builds the transfer itself, with its own friendbot-funded
 //      fee account, and runs the enforcing simulation (the wallet's __check_auth runs).
@@ -90,7 +90,7 @@ async function signWithClone(deps: CloneDeps, signer: Signer, entry: xdr.Soroban
 
 /** A: the gateway's own type 1 flow, with the clone's key instead of the chip. */
 async function attemptA(deps: CloneDeps, signer: Signer): Promise<{ report: AttemptReport; payTo?: string; amount?: bigint }> {
-  const report: AttemptReport = { id: "A", title: "Pay through the Stebritra service", steps: [], outcome: "inconclusive", asExpected: false, result: "", reason: "" };
+  const report: AttemptReport = { id: "A", title: "Pay through the SteBriTra service", steps: [], outcome: "inconclusive", asExpected: false, result: "", reason: "" };
   try {
     const q = await deps.service.quote(deps.wallet, "telemetry", 12);
     if (!q.ok) {

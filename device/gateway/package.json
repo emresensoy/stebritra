@@ -1,7 +1,7 @@
 {
   "name": "@stebritra/gateway",
   "version": "0.1.0",
-  "description": "Stebritra LoRa gateway daemon: TTN uplinks to chip-signed USDC payments through the Stebritra relay",
+  "description": "SteBriTra LoRa gateway daemon: TTN uplinks to chip-signed USDC payments through the SteBriTra relay",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",

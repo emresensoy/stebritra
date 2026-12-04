@@ -30,7 +30,7 @@ Source: https://stellar.org/brand-policy (effective 2025-01-21)
 - [V] Allowed: "Powered by Stellar" / "Built on Stellar".
 - [V] Required disclaimer: "This is independent software, not affiliated with, sponsored or endorsed by the Stellar Development Foundation." and "'Stellar' is a trademark of the Stellar Development Foundation."
 - [V] Prohibited without SDF written consent: Brand Assets in any product/trade/domain/social account name; implying SDF endorsement. Logo unaltered, not most prominent.
-- [I] "Stebritra" is fine. Tagline "Stellar Bridge for Trade" risks reading as part of the product name. Contact: trademark@stellar.org.
+- [I] "SteBriTra" is fine. Tagline "Stellar Bridge for Trade" risks reading as part of the product name. Contact: trademark@stellar.org.
 
 ## 3. Trustless Work (TW)
 

@@ -1,4 +1,4 @@
-# Gateway ↔ Stebritra service API (D-022)
+# Gateway ↔ SteBriTra service API (D-022)
 
 Base URL: `https://app.stebritra.com/api` (nginx strips `/api`; the Nest routes below have no prefix).
 Testnet only. Amounts are USDC base units (7 decimals) as decimal strings.

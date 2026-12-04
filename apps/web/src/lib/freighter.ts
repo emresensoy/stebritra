@@ -38,7 +38,7 @@ export async function connectFreighter(): Promise<FreighterResult<{ address: str
     if (net.networkPassphrase !== TESTNET_PASSPHRASE) {
       return {
         ok: false,
-        message: `Freighter is on ${net.network || "another network"}. Stebritra runs on the Stellar test network: switch Freighter to TESTNET and connect again.`,
+        message: `Freighter is on ${net.network || "another network"}. SteBriTra runs on the Stellar test network: switch Freighter to TESTNET and connect again.`,
       };
     }
     return { ok: true, value: { address: access.address } };

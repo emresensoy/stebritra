@@ -64,7 +64,7 @@ const Env = z
       .transform((v) => ['true', 'tls', 'ssl', '1'].includes(v)),
     SMTP_USER: optionalString,
     SMTP_PASS: optionalString,
-    MAIL_FROM: z.string().min(3).default('Stebritra <noreply@stebritra.com>'),
+    MAIL_FROM: z.string().min(3).default('SteBriTra <noreply@stebritra.com>'),
     EMAIL_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
     EMAIL_POLL_INTERVAL_MS: z.coerce.number().int().min(250).default(3000),
 

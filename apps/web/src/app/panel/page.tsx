@@ -3,7 +3,7 @@ import { OwnerPanel } from "@/components/panel/owner-panel";
 import { SiteHeader } from "@/components/site-header";
 
 export const metadata: Metadata = {
-  title: "Owner panel · Stebritra",
+  title: "Owner panel · SteBriTra",
   description: "Set the spending limits of your machines' wallets on Stellar.",
 };
 

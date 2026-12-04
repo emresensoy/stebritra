@@ -1,7 +1,7 @@
-# Stebritra gateway daemon
+# SteBriTra gateway daemon
 
 Runs on the HT-M2808 LoRa gateway (decision D-022). For each button press of the Heltec demo device
-it buys storage of the record from the Stebritra data service and pays with the gateway's device
+it buys storage of the record from the SteBriTra data service and pays with the gateway's device
 wallet. The ATECC608A chip signs the USDC transfer authorization. The service relays it (fee sponsor).
 The result goes back to the device screen as a LoRa downlink.
 

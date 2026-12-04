@@ -1,5 +1,5 @@
 [Unit]
-Description=Stebritra web (Next, 127.0.0.1:3110)
+Description=SteBriTra web (Next, 127.0.0.1:3110)
 After=network-online.target
 Wants=network-online.target
 

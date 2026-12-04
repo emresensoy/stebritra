@@ -1,6 +1,6 @@
 # @stebritra/stellar
 
-Stellar building blocks for the Stebritra API. Pure TypeScript (ESM, Node 24). No NestJS, no
+Stellar building blocks for the SteBriTra API. Pure TypeScript (ESM, Node 24). No NestJS, no
 database, no key storage, no signing. The owner panel's `GET /v1/fx` uses it (`apps/api/src/owner/fx.service.ts`).
 
 | Part | Exports |

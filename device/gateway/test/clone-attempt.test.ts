@@ -132,7 +132,7 @@ test("both attacks rejected as expected → ok; the clone signs, the service and
   assert.equal(transferTo(entryB), payTo);
 
   const text = formatReport(r);
-  assert.match(text, /A\. Pay through the Stebritra service: REJECTED as expected/);
+  assert.match(text, /A\. Pay through the SteBriTra service: REJECTED as expected/);
   assert.match(text, /B\. Submit to Stellar directly \(no service\): REJECTED as expected/);
   assert.match(text, /cannot spend from the wallet/);
 });

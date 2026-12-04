@@ -4,7 +4,7 @@ import { AuthShell, LoadingText } from "@/components/auth-shell";
 import { SignInForm } from "./signin-form";
 
 export const metadata: Metadata = {
-  title: "Sign in · Stebritra",
+  title: "Sign in · SteBriTra",
 };
 
 export default function SignInPage() {

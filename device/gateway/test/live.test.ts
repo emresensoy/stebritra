@@ -1,7 +1,7 @@
 // Live testnet test of the type 1 / type 2 flows with a SoftwareSigner and a throwaway wallet.
 // Runs only with STEBRITRA_LIVE_TESTS=1 (npm run test:live). It creates fresh friendbot accounts,
 // deploys contracts/device-wallet with the stellar CLI (token = native XLM SAC, so no USDC is
-// needed) and replaces the Stebritra service with a local quote fake plus a minimal relay that
+// needed) and replaces the SteBriTra service with a local quote fake plus a minimal relay that
 // submits the signed entry the same way the service does (fee payer = the throwaway owner).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -88,7 +88,7 @@ test("live testnet: type 1 pays, preflight rejects over limit, type 2 is rejecte
       relays.push(req);
       return relay(req);
     },
-    // No Stebritra service here: the declined report is not checked in this test.
+    // No SteBriTra service here: the declined report is not checked in this test.
     declined: async () => ({ ok: false, status: 0, error: "no_service" }),
   };
   const published: Buffer[] = [];

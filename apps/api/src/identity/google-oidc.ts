@@ -40,7 +40,7 @@ const GOOGLE_OWNED_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
 
 /**
  * Whether Google is authoritative for this email, so a Google sign-in may be linked to an
- * existing Stebritra account with the same email: Gmail addresses, or Workspace accounts whose
+ * existing SteBriTra account with the same email: Gmail addresses, or Workspace accounts whose
  * `hd` is the email's domain. For other emails a Google account can carry an address that
  * someone else owns, so no automatic linking.
  */

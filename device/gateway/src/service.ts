@@ -1,4 +1,4 @@
-// HTTP client for the Stebritra data service (docs/protocol/gateway-api.md).
+// HTTP client for the SteBriTra data service (docs/protocol/gateway-api.md).
 import { createHash } from "node:crypto";
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";

@@ -1,7 +1,7 @@
 // TTN payload formatter for device `heltec-ab02s` (application `wl55-buton`), set at device level so
 // the application's default formatter (used by the other devices) stays unchanged.
 // FPort 3: the earlier GPS tracker format (copied unchanged from the application formatter).
-// FPort 10/11: Stebritra demo protocol, docs/protocol/lora-payload.md. Big-endian.
+// FPort 10/11: SteBriTra demo protocol, docs/protocol/lora-payload.md. Big-endian.
 
 var RESULTS = ['PAID', 'REJECTED: OVER TX LIMIT', 'REJECTED: OVER DAILY LIMIT', 'REJECTED: PAYEE NOT ALLOWED',
   'REJECTED: KEY REVOKED', 'NO FUNDS', 'ERROR'];

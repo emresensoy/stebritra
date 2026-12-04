@@ -1,4 +1,4 @@
-# Stebritra LoRa gateway daemon (TTN uplinks → chip-signed payments → relay → downlinks).
+# SteBriTra LoRa gateway daemon (TTN uplinks → chip-signed payments → relay → downlinks).
 # Template: NOT installed or enabled automatically. See device/gateway/README.md "Deploy".
 #
 # Install (manual, as root, on the HT-M2808):
@@ -8,7 +8,7 @@
 #   cp systemd/stebritra-gateway.service /etc/systemd/system/ && systemctl daemon-reload
 #   systemctl start stebritra-gateway        # enable only after a dry run (see README)
 [Unit]
-Description=Stebritra LoRa gateway daemon
+Description=SteBriTra LoRa gateway daemon
 After=network-online.target time-sync.target
 Wants=network-online.target
 

@@ -6,7 +6,7 @@ import { VerifyCard } from "./verify-card";
 // The URL of this page holds the sign-in token: no Referer to anyone (next.config.ts also sends
 // the Referrer-Policy header), no indexing, and no third-party resources on the page.
 export const metadata: Metadata = {
-  title: "Confirm sign-in · Stebritra",
+  title: "Confirm sign-in · SteBriTra",
   referrer: "no-referrer",
   robots: { index: false, follow: false },
 };

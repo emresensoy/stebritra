@@ -1,7 +1,7 @@
 {
   "name": "@stebritra/api",
   "version": "0.1.0",
-  "description": "Stebritra API and worker (NestJS modular monolith)",
+  "description": "SteBriTra API and worker (NestJS modular monolith)",
   "author": "",
   "private": true,
   "license": "UNLICENSED",

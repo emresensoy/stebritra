@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Stebritra",
+  title: "SteBriTra",
   description: "Wallets for machines: device wallets on Stellar with owner-set spending limits.",
 };
 

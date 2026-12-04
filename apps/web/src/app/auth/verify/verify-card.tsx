@@ -14,7 +14,7 @@ type State =
   | { kind: "failed"; message: string }
   | { kind: "done" };
 
-const NETWORK_ERROR = "Could not reach Stebritra. Check your connection and try again.";
+const NETWORK_ERROR = "Could not reach SteBriTra. Check your connection and try again.";
 const RATE_LIMITED = "Too many attempts. Wait a few minutes and try again.";
 const GENERIC_ERROR = "Something went wrong. Try again.";
 

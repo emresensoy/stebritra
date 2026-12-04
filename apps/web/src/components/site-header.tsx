@@ -62,7 +62,7 @@ export function SiteHeader() {
           href="/"
           className="rounded-sm focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal"
         >
-          <Image src="/logo.svg" alt="Stebritra home" width={113} height={40} priority />
+          <Image src="/logo.svg" alt="SteBriTra home" width={113} height={40} priority />
         </Link>
         <nav aria-label="Main" className="mr-auto text-sm">
           <Link href="/panel" className={textLink}>

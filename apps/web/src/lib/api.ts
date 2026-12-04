@@ -1,5 +1,5 @@
 /**
- * Minimal client for the Stebritra API, always same-origin under /api (nginx in production, a
+ * Minimal client for the SteBriTra API, always same-origin under /api (nginx in production, a
  * Next rewrite in dev). Every POST carries the CSRF header the API requires and a JSON body.
  * Never throws: network failures come back as `{ ok: false, status: 0, error: "network" }`.
  */

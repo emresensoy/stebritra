@@ -1,5 +1,5 @@
 [Unit]
-Description=Stebritra background worker (email outbox, jobs)
+Description=SteBriTra background worker (email outbox, jobs)
 After=network-online.target docker.service
 Wants=network-online.target
 

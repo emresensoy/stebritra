@@ -1,4 +1,4 @@
-// Stebritra database schema (architecture §4–§9). One PostgreSQL database; each module owns its
+// SteBriTra database schema (architecture §4–§9). One PostgreSQL database; each module owns its
 // tables and other modules go through its service, never its tables (ADR-0001).
 //
 // Money: integers only. USDC amounts are BigInt base units (7 decimals).

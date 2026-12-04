@@ -109,7 +109,7 @@ export function OwnerPanel() {
         <h1 className="text-3xl font-extrabold tracking-tight">Owner panel</h1>
         <p className="mt-2 text-slate">
           Set what your machines may spend. Limits are enforced by the wallet contract on the Stellar test network; you sign every change
-          in Freighter, and Stebritra never holds your key.
+          in Freighter, and SteBriTra never holds your key.
         </p>
       </div>
 

@@ -16,7 +16,7 @@ const EnvSchema = z.object({
   TTN_DEVICE_ID: z.string().min(1).default("heltec-ab02s"),
   TTN_API_KEY: z.string().min(1),
 
-  // Stebritra data service (gateway-api.md).
+  // SteBriTra data service (gateway-api.md).
   SERVICE_URL: z.url().default("https://app.stebritra.com/api"),
   SERVICE_TIMEOUT_MS: int(1000, 120_000, 10_000),
   /** The relay waits for the transaction (≤ 30 s), so its timeout is longer. */
@@ -31,7 +31,7 @@ const EnvSchema = z.object({
   ATTACKER_ACCOUNT: accountId,
   /**
    * Source account for simulations only (public key; never signs, never pays). Any funded account
-   * works; the gateway holds no XLM. Defaults to the Stebritra relayer account.
+   * works; the gateway holds no XLM. Defaults to the SteBriTra relayer account.
    */
   SIM_SOURCE_ACCOUNT: accountId.default("GAEPX4JTCCF4HNBWWTMCE57NE5YLKRKFW5OMBZ3QGKX7BREMWV6RHTWB"),
   RPC_TIMEOUT_MS: int(1000, 60_000, 15_000),

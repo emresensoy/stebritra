@@ -171,7 +171,7 @@ export function ownerErrorMessage(error: string, reason?: string): string {
     case "network":
       return "The Stellar network did not answer. Try again.";
     case "unknown_wallet":
-      return "This wallet is not registered with Stebritra.";
+      return "This wallet is not registered with SteBriTra.";
     case "fx_stale":
       return "The exchange rate is too old to use right now.";
     default:
