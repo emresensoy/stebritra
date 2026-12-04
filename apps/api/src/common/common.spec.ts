@@ -109,7 +109,7 @@ describe('ipKey', () => {
 
 describe('redactUrl', () => {
   it('hides sign-in tokens and OAuth codes in logged URLs', () => {
-    expect(redactUrl('/auth/email/verify?token=abc&next=%2Forders')).toBe('/auth/email/verify?token=[redacted]&next=%2Forders');
+    expect(redactUrl('/auth/email/verify?token=abc&next=%2Fpanel')).toBe('/auth/email/verify?token=[redacted]&next=%2Fpanel');
     expect(redactUrl('/auth/google/callback?state=s&code=c&scope=x')).toBe(
       '/auth/google/callback?state=[redacted]&code=[redacted]&scope=x',
     );

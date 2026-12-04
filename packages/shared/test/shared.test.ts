@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  ListingInput, MoneyFormatError, canTransition, formatUnits, mayOpenDispute, minorUnits, parseDecimal,
-  sellerNet, shipBy,
-} from "../src/index.js";
+import { MoneyFormatError, PRICE_CURRENCIES, formatUnits, isFiat, minorUnits, parseDecimal, parseUnits } from "../src/index.js";
 
 describe("money", () => {
   it("parses and formats without floats", () => {
@@ -22,56 +19,18 @@ describe("money", () => {
   });
 });
 
-describe("fees (D-009)", () => {
-  it("seller pays platform 1.5 % and Trustless Work 0.3 %", () => {
-    const f = sellerNet(100_0000000n);
-    expect(f.platformFee).toBe(1_5000000n);
-    expect(f.trustlessWorkFee).toBe(3000000n);
-    expect(f.net).toBe(98_2000000n); // PoC: 100 -> 98.2
-  });
-});
-
-describe("orders", () => {
-  it("allows only the §6.1 transitions", () => {
-    expect(canTransition("PENDING_PAYMENT", "FUNDED")).toBe(true);
-    expect(canTransition("FUNDED", "COMPLETED")).toBe(false);
-    expect(canTransition("COMPLETED", "DISPUTED")).toBe(false);
-    expect(canTransition("DISPUTED", "RESOLVED")).toBe(true);
-  });
-  it("unlocks disputes only for the waiting party after a missed deadline", () => {
-    const funded = new Date("2026-12-10T00:00:00Z");
-    const sb = shipBy(funded, 5);
-    const before = new Date("2026-12-14T00:00:00Z");
-    const after = new Date("2026-12-15T00:00:01Z");
-    expect(mayOpenDispute("buyer", "FUNDED", before, { shipBy: sb })).toBe(false);
-    expect(mayOpenDispute("buyer", "FUNDED", after, { shipBy: sb })).toBe(true);
-    expect(mayOpenDispute("seller", "FUNDED", after, { shipBy: sb })).toBe(false);
-    expect(mayOpenDispute("buyer", "SHIPPED", before, {})).toBe(true);
-    expect(mayOpenDispute("seller", "SHIPPED", before, { confirmBy: after })).toBe(false);
-    expect(mayOpenDispute("buyer", "COMPLETED", after, {})).toBe(false);
-  });
-});
-
-describe("listing input", () => {
-  const base = {
-    title: "Handmade rug", description: "Wool", category: "handmade", priceAmount: "1500",
-    priceCurrency: "TRY", stock: 1, shipFromCountry: "TR",
-  };
-  it("accepts a valid listing and applies defaults", () => {
-    const v = ListingInput.parse(base);
-    expect(v.visibility).toBe("public");
-    expect(v.shipDays).toBe(5);
-  });
-  it("respects currency minor units", () => {
+describe("currencies", () => {
+  it("uses ISO 4217 minor units and 7 decimals for USDC", () => {
+    expect(minorUnits("USDC")).toBe(7);
+    expect(minorUnits("TRY")).toBe(2);
     expect(minorUnits("CLP")).toBe(0);
-    expect(ListingInput.safeParse({ ...base, priceCurrency: "CLP", priceAmount: "9990.5" }).success).toBe(false);
-    expect(ListingInput.safeParse({ ...base, priceCurrency: "USDC", priceAmount: "29.3696260" }).success).toBe(true);
+    expect(PRICE_CURRENCIES[0]).toBe("USDC");
+    expect(isFiat("TRY")).toBe(true);
+    expect(isFiat("USDC")).toBe(false);
+    expect(isFiat("XAU")).toBe(false);
   });
-  it("rejects bad input", () => {
-    expect(ListingInput.safeParse({ ...base, priceAmount: "0" }).success).toBe(false);
-    expect(ListingInput.safeParse({ ...base, priceCurrency: "XAU" }).success).toBe(false);
-    expect(ListingInput.safeParse({ ...base, shipDays: 15 }).success).toBe(false);
-    expect(ListingInput.safeParse({ ...base, extra: 1 }).success).toBe(false);
-    expect(ListingInput.safeParse({ ...base, shipFromCountry: "tr" }).success).toBe(false);
+  it("parses base-unit strings", () => {
+    expect(parseUnits("293696260")).toBe(293696260n);
+    expect(() => parseUnits("1.5")).toThrow(MoneyFormatError);
   });
 });

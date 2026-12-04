@@ -27,14 +27,14 @@ describe('MagicLinkService.start', () => {
   it('stores only the SHA-256 of the token and emails the raw token', async () => {
     const { svc, tx, outbox } = setup();
     const before = Date.now();
-    await expect(svc.start('a@example.com', '/orders')).resolves.toBe(true);
+    await expect(svc.start('a@example.com', '/panel')).resolves.toBe(true);
 
     const { data } = tx.magicLinkToken.create.mock.calls[0]![0];
     const msg = outbox.enqueue.mock.calls[0]![0];
     const url = new URL(msg.data.url);
     const token = url.searchParams.get('token')!;
     expect(url.origin + url.pathname).toBe('https://app.example/auth/verify');
-    expect(url.searchParams.get('next')).toBe('/orders');
+    expect(url.searchParams.get('next')).toBe('/panel');
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(data.tokenHash).toBe(sha256Hex(token));
     expect(JSON.stringify(data)).not.toContain(token);

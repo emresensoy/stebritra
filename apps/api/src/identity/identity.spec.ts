@@ -22,24 +22,23 @@ describe('session cookie flags', () => {
 describe('redirect allow-list', () => {
   it.each([
     ['/', '/'],
-    ['/orders', '/orders'],
-    ['/orders/123?tab=chat#top', '/orders/123?tab=chat#top'],
-    ['/l/abc', '/l/abc'],
-    ['/sell/new', '/sell/new'],
+    ['/panel', '/panel'],
+    ['/panel?wallet=C1#top', '/panel?wallet=C1#top'],
+    ['/panel/devices', '/panel/devices'],
   ])('accepts %s', (input, out) => expect(safeRedirectPath(input)).toBe(out));
 
   it.each([
-    'https://evil.example/orders',
-    '//evil.example/orders',
+    'https://evil.example/panel',
+    '//evil.example/panel',
     '/\\evil.example',
     '\\\\evil.example',
     '/\t/evil.example',
     '/\n/evil.example',
     'javascript:alert(1)',
-    'orders',
-    '/ordersx',
+    'panel',
+    '/panelx',
     '/unknown',
-    '/orders/../../evil',
+    '/panel/../../evil',
     '/%2F%2Fevil.example',
     '',
     'x'.repeat(600),
@@ -48,12 +47,12 @@ describe('redirect allow-list', () => {
   });
 
   it('normalizes dot segments before checking the prefix', () => {
-    expect(safeRedirectPath('/orders/../admin')).toBe('/admin');
-    expect(safeRedirectPath('/orders/../evil')).toBe('/');
+    expect(safeRedirectPath('/x/../panel')).toBe('/panel');
+    expect(safeRedirectPath('/panel/../evil')).toBe('/');
   });
   it('ignores non-strings', () => {
     expect(safeRedirectPath(undefined)).toBe('/');
-    expect(safeRedirectPath(['/orders'])).toBe('/');
+    expect(safeRedirectPath(['/panel'])).toBe('/');
   });
 });
 

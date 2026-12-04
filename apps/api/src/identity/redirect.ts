@@ -3,17 +3,7 @@
  * else (absolute URLs, `//host`, backslashes, control characters, unknown paths) becomes `/`.
  * Keep in sync with the web app routes.
  */
-export const REDIRECT_PREFIXES: readonly string[] = [
-  '/account',
-  '/listings',
-  '/l',
-  '/orders',
-  '/sell',
-  '/checkout',
-  '/disputes',
-  '/arbiter',
-  '/admin',
-];
+export const REDIRECT_PREFIXES: readonly string[] = ['/panel'];
 
 /** Where failed sign-ins land on the web app. */
 export const SIGNIN_PATH = '/signin';

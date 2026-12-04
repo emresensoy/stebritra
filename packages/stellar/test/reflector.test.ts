@@ -98,7 +98,7 @@ describe("ReflectorPriceClient.fiatToUsdc", () => {
     expect(r.ok && r.quote.usdcBaseUnits).toBe(293_696_260n);
   });
 
-  it("passes USDC-priced listings through without any read", async () => {
+  it("passes USDC amounts through without any read", async () => {
     const { client, reader } = setup();
     expect(await client.quote("USDC", 12_345_678n)).toEqual({
       ok: true,

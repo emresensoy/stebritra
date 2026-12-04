@@ -192,8 +192,8 @@ describe('identity, wallet, notifications (e2e)', () => {
 
     it('verifies once: creates user + wallet, sets a hardened cookie, audits', async () => {
       const token = await latestToken('alice@example.com');
-      const res = await http.post('/auth/email/verify').set(CSRF).send({ token, next: '/orders/1' }).expect(200);
-      expect(res.body.redirect).toBe('/orders/1');
+      const res = await http.post('/auth/email/verify').set(CSRF).send({ token, next: '/panel/1' }).expect(200);
+      expect(res.body.redirect).toBe('/panel/1');
       expect(res.body.user).toMatchObject({ email: 'alice@example.com', displayName: 'alice', role: 'user' });
       expect(res.body.user.wallet.publicKey).toMatch(/^G[A-Z2-7]{55}$/);
       expect(JSON.stringify(res.body)).not.toMatch(/encryptedSecret|secret/i);
@@ -537,7 +537,7 @@ describe('Google sign-in (e2e, mocked token endpoint and JWKS)', () => {
   });
   afterAll(async () => app.close());
 
-  async function start(next = '/orders') {
+  async function start(next = '/panel') {
     const res = await http.get('/auth/google/start').query({ next }).expect(302);
     const loc = new URL(res.headers.location!);
     return {
@@ -556,14 +556,14 @@ describe('Google sign-in (e2e, mocked token endpoint and JWKS)', () => {
 
   it('links a Gmail address to the existing account, uses PKCE and redirects to next', async () => {
     const existing = await prisma.user.create({ data: { email: 'gl@gmail.com', displayName: 'gl' } });
-    const s = await start('/orders/7');
+    const s = await start('/panel/7');
     expect(s.oauthSetCookie).toMatch(/HttpOnly/);
     expect(s.oauthSetCookie).toMatch(/Secure/);
     nextClaims = { sub: 'g-sub-1', email: 'GL@gmail.com', nonce: s.nonce };
     fetchMock.mockClear();
 
     const res = await http.get('/auth/google/callback').query({ code: 'code-1', state: s.state }).set('Cookie', s.cookie).expect(302);
-    expect(res.headers.location).toBe(`${APP}/orders/7`);
+    expect(res.headers.location).toBe(`${APP}/panel/7`);
     expect(cookieValue(res, SESSION)).toBeTruthy();
     const body = new URLSearchParams(fetchMock.mock.calls[0]![1].body as string);
     expect(pkceChallenge(body.get('code_verifier')!)).toBe(s.challenge);
@@ -578,7 +578,7 @@ describe('Google sign-in (e2e, mocked token endpoint and JWKS)', () => {
   it('links a Workspace account whose hd is the email domain', async () => {
     await prisma.user.create({ data: { email: 'ws@corp.example', displayName: 'ws' } });
     const res = await callback({ sub: 'g-sub-ws', email: 'ws@corp.example', hd: 'corp.example' });
-    expect(res.headers.location).toBe(`${APP}/orders`);
+    expect(res.headers.location).toBe(`${APP}/panel`);
     expect((await prisma.user.findUniqueOrThrow({ where: { email: 'ws@corp.example' } })).googleSub).toBe('g-sub-ws');
   });
 
@@ -596,9 +596,9 @@ describe('Google sign-in (e2e, mocked token endpoint and JWKS)', () => {
   });
 
   it('finds the user by sub next time, and creates new users (any domain) with a wallet', async () => {
-    await callback({ sub: 'g-sub-1', email: 'gl@gmail.com' }).then((r) => expect(r.headers.location).toBe(`${APP}/orders`));
+    await callback({ sub: 'g-sub-1', email: 'gl@gmail.com' }).then((r) => expect(r.headers.location).toBe(`${APP}/panel`));
     const res = await callback({ sub: 'g-sub-new', email: 'NewG@example.com' });
-    expect(res.headers.location).toBe(`${APP}/orders`);
+    expect(res.headers.location).toBe(`${APP}/panel`);
     const u = await prisma.user.findUniqueOrThrow({ where: { email: 'newg@example.com' }, include: { wallet: true } });
     expect(u).toMatchObject({ googleSub: 'g-sub-new', displayName: 'newg' });
     expect(u.wallet?.publicKey).toMatch(/^G/);

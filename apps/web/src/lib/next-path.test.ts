@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { googleStartHref, safeNextPath, signinHref } from "./next-path";
 
 describe("safeNextPath", () => {
-  it.each(["/", "/listings", "/listings/42?tab=photos#top", "/orders/abc", "/account"])("keeps %s", (p) => {
+  it.each(["/", "/panel", "/panel?wallet=C1#top", "/panel/devices"])("keeps %s", (p) => {
     expect(safeNextPath(p)).toBe(p);
   });
 
@@ -17,7 +17,7 @@ describe("safeNextPath", () => {
     ["tab", "/\t/evil.example"],
     ["newline", "/\n/evil.example"],
     ["space", "/ /evil.example"],
-    ["relative without slash", "listings"],
+    ["relative without slash", "panel"],
     ["too long", "/" + "a".repeat(512)],
     ["sign-in page", "/signin"],
     ["sign-in page with query", "/signin?next=/x"],
@@ -34,8 +34,8 @@ describe("safeNextPath", () => {
 
 describe("hrefs", () => {
   it("passes a safe next through, URL-encoded", () => {
-    expect(signinHref("/listings/1?x=a&y=b")).toBe("/signin?next=%2Flistings%2F1%3Fx%3Da%26y%3Db");
-    expect(googleStartHref("/orders")).toBe("/api/auth/google/start?next=%2Forders");
+    expect(signinHref("/panel/1?x=a&y=b")).toBe("/signin?next=%2Fpanel%2F1%3Fx%3Da%26y%3Db");
+    expect(googleStartHref("/panel")).toBe("/api/auth/google/start?next=%2Fpanel");
   });
 
   it("drops an unsafe or missing next", () => {

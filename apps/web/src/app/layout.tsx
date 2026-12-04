@@ -3,7 +3,7 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: "Stebritra",
-  description: "Buy and sell with your money held in a Stellar escrow until delivery.",
+  description: "Wallets for machines: device wallets on Stellar with owner-set spending limits.",
 };
 
 export const viewport: Viewport = {

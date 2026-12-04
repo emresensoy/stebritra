@@ -1,9 +1,7 @@
 // Stebritra database schema (architecture §4–§9). One PostgreSQL database; each module owns its
 // tables and other modules go through its service, never its tables (ADR-0001).
 //
-// Money: integers only. USDC amounts are BigInt base units (7 decimals). Listing prices are BigInt
-// minor units of `priceCurrency` (ISO 4217 minor units; USDC = 7). Oracle prices are kept as the
-// raw i128 decimal strings Reflector returns (14 decimals).
+// Money: integers only. USDC amounts are BigInt base units (7 decimals).
 
 generator client {
   provider     = "prisma-client"
@@ -33,17 +31,9 @@ model User {
   updatedAt   DateTime  @updatedAt
   disabledAt  DateTime?
 
-  sessions       Session[]
-  wallet         Wallet?
-  listings       Listing[]
-  purchases      Order[]    @relation("buyer")
-  sales          Order[]    @relation("seller")
-  payouts        Payout[]
-  media          Media[]
-  evidence       Evidence[]
-  disputesOpened Dispute[]  @relation("openedBy")
-  disputesJudged Dispute[]  @relation("arbiter")
-  devices        Device[]
+  sessions Session[]
+  wallet   Wallet?
+  devices  Device[]
 }
 
 model Session {
@@ -105,294 +95,6 @@ model KekCheck {
   version   Int      @id
   checkHmac String
   createdAt DateTime @default(now())
-}
-
-// ───────────────────────────── catalog / media ─────────────────────────────
-
-enum ListingVisibility {
-  public
-  unlisted
-}
-
-enum ListingStatus {
-  active
-  paused
-  soldOut
-  hidden
-}
-
-model Listing {
-  id              String            @id @default(uuid()) @db.Uuid
-  sellerId        String            @db.Uuid
-  seller          User              @relation(fields: [sellerId], references: [id])
-  title           String
-  description     String
-  category        String
-  priceMinor      BigInt
-  priceCurrency   String
-  /// Units still available. Decremented at checkout (reservation), restored on cancellation.
-  stock           Int
-  visibility      ListingVisibility @default(public)
-  status          ListingStatus     @default(active)
-  shipFromCountry String            @db.Char(2)
-  shipDays        Int               @default(5)
-  moderationFlag  String?
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
-
-  photos ListingPhoto[]
-  orders Order[]
-
-  @@index([status, visibility, category, createdAt])
-  @@index([sellerId])
-}
-
-enum MediaKind {
-  listingPhoto
-  evidence
-}
-
-model Media {
-  id         String    @id @default(uuid()) @db.Uuid
-  ownerId    String    @db.Uuid
-  owner      User      @relation(fields: [ownerId], references: [id])
-  kind       MediaKind
-  storageKey String    @unique
-  mime       String
-  sizeBytes  Int
-  width      Int?
-  height     Int?
-  sha256     String
-  createdAt  DateTime  @default(now())
-
-  listingPhotos ListingPhoto[]
-  evidence      Evidence[]
-}
-
-model ListingPhoto {
-  listingId String  @db.Uuid
-  listing   Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
-  mediaId   String  @db.Uuid
-  media     Media   @relation(fields: [mediaId], references: [id])
-  position  Int
-
-  @@id([listingId, mediaId])
-  @@unique([listingId, position])
-}
-
-// ───────────────────────────── orders ─────────────────────────────
-
-enum OrderState {
-  PENDING_PAYMENT
-  FUNDED
-  SHIPPED
-  COMPLETED
-  DISPUTED
-  RESOLVED
-  CANCELLED
-}
-
-/// `id` is also the Trustless Work engagementId.
-model Order {
-  id        String     @id @default(uuid()) @db.Uuid
-  listingId String     @db.Uuid
-  listing   Listing    @relation(fields: [listingId], references: [id])
-  buyerId   String     @db.Uuid
-  buyer     User       @relation("buyer", fields: [buyerId], references: [id])
-  sellerId  String     @db.Uuid
-  seller    User       @relation("seller", fields: [sellerId], references: [id])
-  state     OrderState @default(PENDING_PAYMENT)
-  /// Incremented on every state change (optimistic concurrency).
-  version   Int        @default(0)
-
-  quantity              Int
-  titleSnapshot         String
-  priceMinorSnapshot    BigInt
-  priceCurrencySnapshot String
-  /// Locked escrow amount, USDC base units (7 decimals).
-  usdcAmount            BigInt
-  platformFeeBps        Int
-
-  // Price lock (D-017). Null when the listing is priced in USDC.
-  fxUsdPerUnit   String?
-  fxTimestamp    DateTime?
-  fxOracleId     String?
-  usdcUsd        String?
-  usdcTimestamp  DateTime?
-  usdcOracleId   String?
-
-  /// Shared only with this order's seller (§9.4).
-  shippingAddress Json
-
-  payBy       DateTime
-  shipBy      DateTime?
-  confirmBy   DateTime?
-  fundedAt    DateTime?
-  shippedAt   DateTime?
-  completedAt DateTime?
-  cancelledAt DateTime?
-  resolvedAt  DateTime?
-
-  escrowContractId String? @unique
-
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  events       OrderEvent[]
-  chainActions ChainAction[]
-  shipment     Shipment?
-  dispute      Dispute?
-
-  @@index([buyerId, createdAt])
-  @@index([sellerId, createdAt])
-  @@index([state, payBy])
-}
-
-enum ActorKind {
-  user
-  arbiter
-  admin
-  system
-}
-
-model OrderEvent {
-  id        BigInt      @id @default(autoincrement())
-  orderId   String      @db.Uuid
-  order     Order       @relation(fields: [orderId], references: [id])
-  fromState OrderState?
-  toState   OrderState
-  actorKind ActorKind
-  actorId   String?     @db.Uuid
-  detail    Json?
-  createdAt DateTime    @default(now())
-
-  @@index([orderId, id])
-}
-
-model Shipment {
-  orderId        String   @id @db.Uuid
-  order          Order    @relation(fields: [orderId], references: [id])
-  carrier        String
-  trackingNumber String
-  note           String?
-  createdAt      DateTime @default(now())
-}
-
-// ───────────────────────────── escrow / ledger ─────────────────────────────
-
-enum ChainActionKind {
-  deploy
-  fund
-  markShipped
-  approve
-  release
-  dispute
-  resolve
-}
-
-enum ChainActionStatus {
-  pending
-  built
-  submitted
-  confirmed
-  failed
-}
-
-/// One per (order, kind) (ADR-0004, §7). A submitted action is never re-signed with a new XDR
-/// until Horizon shows the old transaction as failed or expired.
-model ChainAction {
-  id              String            @id @default(uuid()) @db.Uuid
-  orderId         String            @db.Uuid
-  order           Order             @relation(fields: [orderId], references: [id])
-  kind            ChainActionKind
-  status          ChainActionStatus @default(pending)
-  /// Which key signs: admin, buyer, seller, arbiter.
-  signerRole      String
-  unsignedXdrHash String?
-  txHash          String?           @unique
-  attempts        Int               @default(0)
-  lastError       String?
-  createdAt       DateTime          @default(now())
-  updatedAt       DateTime          @updatedAt
-  submittedAt     DateTime?
-  confirmedAt     DateTime?
-
-  @@unique([orderId, kind])
-  @@index([status, updatedAt])
-}
-
-// ───────────────────────────── disputes ─────────────────────────────
-
-enum DisputeStatus {
-  open
-  resolved
-}
-
-model Dispute {
-  id               String        @id @default(uuid()) @db.Uuid
-  orderId          String        @unique @db.Uuid
-  order            Order         @relation(fields: [orderId], references: [id])
-  openedById       String        @db.Uuid
-  openedBy         User          @relation("openedBy", fields: [openedById], references: [id])
-  openedByRole     String
-  reason           String
-  status           DisputeStatus @default(open)
-  arbiterId        String?       @db.Uuid
-  arbiter          User?         @relation("arbiter", fields: [arbiterId], references: [id])
-  /// Distribution in USDC base units; must sum to the escrow balance (§9.3).
-  buyerAmount      BigInt?
-  sellerAmount     BigInt?
-  resolutionReason String?
-  createdAt        DateTime      @default(now())
-  resolvedAt       DateTime?
-
-  evidence Evidence[]
-}
-
-model Evidence {
-  id        String   @id @default(uuid()) @db.Uuid
-  disputeId String   @db.Uuid
-  dispute   Dispute  @relation(fields: [disputeId], references: [id])
-  authorId  String   @db.Uuid
-  author    User     @relation(fields: [authorId], references: [id])
-  text      String?
-  mediaId   String?  @db.Uuid
-  media     Media?   @relation(fields: [mediaId], references: [id])
-  createdAt DateTime @default(now())
-
-  @@index([disputeId, createdAt])
-}
-
-// ───────────────────────────── payouts (Gaian) ─────────────────────────────
-
-enum PayoutStatus {
-  quoted
-  ordered
-  signed
-  submitted
-  verifying
-  completed
-  failed
-}
-
-model Payout {
-  id             String       @id @default(uuid()) @db.Uuid
-  sellerId       String       @db.Uuid
-  seller         User         @relation(fields: [sellerId], references: [id])
-  status         PayoutStatus @default(quoted)
-  usdcAmount     BigInt
-  fiatCurrency   String
-  fiatAmount     String
-  gaianOrderId   String?      @unique
-  depositAddress String?
-  memo           String?
-  txHash         String?      @unique
-  quote          Json?
-  lastError      String?
-  createdAt      DateTime     @default(now())
-  updatedAt      DateTime     @updatedAt
-
-  @@index([sellerId, createdAt])
 }
 
 // ───────────────────────────── devices / data hub (D-022) ─────────────────────────────
@@ -502,6 +204,13 @@ model RelayAttempt {
 }
 
 // ───────────────────────────── audit / notifications ─────────────────────────────
+
+enum ActorKind {
+  user
+  arbiter
+  admin
+  system
+}
 
 /// Append-only (§9.4). Money-relevant, admin and moderation actions.
 model AuditLog {
