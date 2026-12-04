@@ -32,9 +32,13 @@ export interface RxMetadata {
 const finite = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 
 /**
- * Reads `uplink_message.rx_metadata` defensively. An entry without a string `gateway_ids.gateway_id`
- * (Packet Broker and other networks may use other shapes) is skipped; a garbage rssi/snr is treated
- * as missing. Never throws.
+ * Reads `uplink_message.rx_metadata` defensively. An entry without a non-empty string
+ * `gateway_ids.gateway_id` is skipped; a garbage rssi/snr is treated as missing. Never throws.
+ *
+ * Packet Broker: an uplink received on another cluster or network arrives as an entry with
+ * `gateway_ids.gateway_id: "packetbroker"` and the real gateway in `packet_broker.forwarder_gateway_id`.
+ * It is kept as gateway `packetbroker`; the forwarder id is deliberately not read, so traffic via
+ * Packet Broker never counts as a fleet receiver (fleet gateways must be on the device's cluster).
  */
 export function parseRxMetadata(raw: unknown): RxMetadata[] {
   if (!Array.isArray(raw)) return [];

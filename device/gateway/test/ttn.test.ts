@@ -62,7 +62,11 @@ test("parseUplink: recorded TTN message shape", () => {
   assert.equal(up.receivedAt, "2026-12-04T11:40:54.528602986Z");
   assert.equal(up.uplinkId, "as:up:01JEXAMPLE0000000000000000");
   assert.equal(up.simulated, false);
-  assert.deepEqual(up.rxMetadata, [{ gatewayId: "example-gateway", rssi: -34, snr: 12 }]);
+  assert.deepEqual(up.rxMetadata, [
+    { gatewayId: "example-gateway", rssi: -34, snr: 12 },
+    // Received on another cluster and forwarded by Packet Broker: the forwarder id is not used.
+    { gatewayId: "packetbroker", rssi: -97, snr: 4.5 },
+  ]);
 });
 
 test("parseUplink: rx_metadata of several gateways; malformed entries skipped, garbage values missing", () => {
@@ -70,8 +74,9 @@ test("parseUplink: rx_metadata of several gateways; malformed entries skipped, g
   m.uplink_message.rx_metadata = [
     { gateway_ids: { gateway_id: "emre-gateway-one", eui: "AA" }, rssi: -71, channel_rssi: -71, snr: 7.25 },
     { gateway_ids: { gateway_id: "emre-gateway-ucuncu" }, rssi: -88.5 }, // snr 0 omitted (proto3)
-    // Packet Broker style: no gateway_id string.
-    { gateway_ids: { eui: "BB" }, packet_broker: { forwarder_net_id: "000013" }, rssi: -50, snr: 9 },
+    // Packet Broker (TTS shape): kept as "packetbroker", never as its forwarder gateway.
+    { gateway_ids: { gateway_id: "packetbroker" }, packet_broker: { forwarder_net_id: "000013", forwarder_gateway_id: "emre-gateway-one" }, rssi: -50, snr: 9 },
+    { gateway_ids: { eui: "BB" }, rssi: -50, snr: 9 }, // no gateway_id
     { gateway_ids: { gateway_id: 42 }, rssi: -40 },
     { gateway_ids: { gateway_id: "" }, rssi: -40 },
     { gateway_ids: "emre-gateway-one", rssi: -40 },
@@ -86,6 +91,7 @@ test("parseUplink: rx_metadata of several gateways; malformed entries skipped, g
   assert.deepEqual(up.rxMetadata, [
     { gatewayId: "emre-gateway-one", rssi: -71, snr: 7.25 },
     { gatewayId: "emre-gateway-ucuncu", rssi: -88.5, snr: undefined },
+    { gatewayId: "packetbroker", rssi: -50, snr: 9 },
     { gatewayId: "noisy-gateway", rssi: undefined, snr: undefined },
     { gatewayId: "inf-gateway", rssi: undefined, snr: undefined },
   ]);

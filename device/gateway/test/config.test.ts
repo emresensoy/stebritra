@@ -80,6 +80,7 @@ test("fleet mode: inconsistent or malformed keys are refused at startup", () => 
     [{ TTN_GATEWAY_ID: "-gw1", FLEET_GATEWAY_IDS: "-gw1" }, /TTN_GATEWAY_ID is not/],
     [{ TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: "gw1,gw_2" }, /"gw_2" is not a TTN gateway id/],
     [{ TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: "gw1,gw--2" }, /"gw--2" is not/],
+    [{ TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: "gw1,packetbroker" }, /must not contain packetbroker/],
   ];
   for (const [b, re] of bad) {
     assert.throws(() => loadConfig({ ...base, ...b }), (e: Error) => /^invalid configuration: /.test(e.message) && re.test(e.message) && !e.message.includes("secret-value"), JSON.stringify(b));

@@ -122,6 +122,8 @@ function fleetConfig(self: string | undefined, list: string | undefined): FleetC
     if (id === "") fail("FLEET_GATEWAY_IDS has an empty entry");
     if (!TTN_GATEWAY_ID_RE.test(id)) fail(`FLEET_GATEWAY_IDS: ${JSON.stringify(id)} is not a TTN gateway id (${syntax})`);
   }
+  // TTS names every Packet Broker reception "packetbroker": it never stands for a fleet gateway.
+  if (members.includes("packetbroker")) fail("FLEET_GATEWAY_IDS must not contain packetbroker");
   if (new Set(members).size !== members.length) fail("FLEET_GATEWAY_IDS has a duplicate entry");
   if (!members.includes(self)) fail("FLEET_GATEWAY_IDS must include TTN_GATEWAY_ID");
   return { self, members };

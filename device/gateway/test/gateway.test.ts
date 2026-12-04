@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import pino from "pino";
 import { Keypair, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import { Chain, ChainError, type PreflightOk, type PreflightRejected, type RpcLike } from "../src/chain.ts";
@@ -8,7 +9,7 @@ import { Gateway, type ChainLike, type GatewaySettings, type ServiceLike } from 
 import { decodeDownlink, Result } from "../src/payload.ts";
 import { declinedDigest, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRequest, type RelayResult } from "../src/service.ts";
 import { SoftwareSigner, verifyDigest, type Signer } from "../src/signer.ts";
-import type { TtnUplink } from "../src/ttn.ts";
+import { parseUplink, type TtnUplink } from "../src/ttn.ts";
 
 const log = pino({ level: "silent" });
 const wallet = StrKey.encodeContract(randomBytes(32));
@@ -661,6 +662,27 @@ test("fleet: simulated presses bypass arbitration (no real rx_metadata)", async 
   assert.equal(a!.result, Result.Paid);
   assert.equal(b!.result, Result.Paid);
   assert.ok(p.logsOne().some((l) => l.includes("simulated press bypasses fleet arbitration")));
+});
+
+test("fleet: a fleet gateway's reception forwarded by Packet Broker does not count", async () => {
+  // Gateway one is (wrongly) registered on another cluster: its strong reception reaches the device's
+  // cluster only as a "packetbroker" entry. Gateway three, on the device's cluster, is the receiver.
+  const m = JSON.parse(readFileSync(new URL("./fixtures/ttn-uplink.json", import.meta.url), "utf8"));
+  m.uplink_message.frm_payload = Buffer.from(T1.replace(/\s+/g, ""), "hex").toString("base64");
+  m.uplink_message.f_cnt = ++fcnt;
+  m.correlation_ids = [`as:up:pb-${fcnt}`];
+  const [direct, pb] = m.uplink_message.rx_metadata;
+  direct.gateway_ids.gateway_id = GW_THREE;
+  direct.rssi = -115;
+  pb.packet_broker.forwarder_gateway_id = GW_ONE;
+  pb.rssi = -30;
+  const up = parseUplink(JSON.stringify(m))!;
+  const p = fleetPair();
+  await both(p, up);
+  assert.deepEqual(p.one.calls, []);
+  assert.deepEqual(p.one.published, []);
+  assert.equal(p.three.relays.length, 1);
+  assert.equal(JSON.parse(p.logsOne().find((l) => l.includes("fleet arbitration"))!).decision, "not_received");
 });
 
 test("fleet mode off: every press is handled whatever rx_metadata says", async () => {
