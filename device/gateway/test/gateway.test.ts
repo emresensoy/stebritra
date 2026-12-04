@@ -34,7 +34,7 @@ const noRpc = { simulateTransaction: async () => { throw new Error("no rpc in un
 
 interface Opts {
   quote?: QuoteResult;
-  preflight?: PreflightOk | PreflightRejected;
+  preflight?: PreflightOk | PreflightRejected | ((to: string, amount: bigint) => PreflightOk | PreflightRejected | Promise<PreflightOk | PreflightRejected>);
   simError?: ChainError;
   relay?: RelayResult | ((req: RelayRequest) => Promise<RelayResult>);
   signer?: Signer;
@@ -63,6 +63,7 @@ function setup(o: Opts = {}) {
   const chain: ChainLike = {
     async preflight(to, amount) {
       calls.push(`preflight ${to} ${amount}`);
+      if (typeof o.preflight === "function") return o.preflight(to, amount);
       return o.preflight ?? { ok: true, remaining: 4_500_000n };
     },
     async simulatedEntry(to, amount) {
@@ -183,28 +184,71 @@ test("type 1: preflight rejection → downlink with the reason, never signs", as
   }
 });
 
-/** Lets fire-and-forget work (the declined report) finish. */
-const settle = () => new Promise((r) => setTimeout(r, 20));
+/** Lets fire-and-forget work (the declined report's HTTP request) finish. */
+const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 const INVOICE = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+const quoteWithId = (): QuoteResult => ({ ok: true, quote: { invoiceId: INVOICE, payTo, token, amount: 500_000n, expiresAt: new Date(Date.now() + 300_000) } });
 
-test("type 1: preflight rejection → signed declined report after the downlink", async () => {
-  const signer = new SoftwareSigner(randomBytes(32));
-  // A quote with a real UUID, as the service sends it.
-  const t = setup({ signer, quote: { ok: true, quote: { invoiceId: INVOICE, payTo, token, amount: 500_000n, expiresAt: new Date(Date.now() + 300_000) } }, preflight: { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" } });
+/**
+ * Wraps a signer like the chip (slow, one at a time is up to the caller): each finished signature
+ * is logged into `events` as declined report or payment.
+ */
+function recordingSigner(events: () => string[], declinedFor: Buffer): { signer: Signer; inner: SoftwareSigner } {
+  const inner = new SoftwareSigner(randomBytes(32));
+  const signer: Signer = {
+    kind: "software",
+    publicKey: inner.publicKey,
+    sign: async (d) => {
+      const sig = await inner.sign(d);
+      await settle(5);
+      events().push(Buffer.from(d).equals(declinedFor) ? "sign-declined" : "sign-payment");
+      return sig;
+    },
+  };
+  return { signer, inner };
+}
+
+test("type 1: preflight rejection → declined report signed after the downlink is published, then sent", async () => {
+  let t!: ReturnType<typeof setup>;
+  const { signer, inner } = recordingSigner(() => t.events, declinedDigest(INVOICE, 17));
+  t = setup({ signer, quote: quoteWithId(), preflight: { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" } });
   const out = (await t.gw.handle(uplink(T1)))!;
   assert.equal(out.result, Result.OverDailyLimit);
+  // Signed inside the press, after the publish; the request itself is not awaited.
+  assert.deepEqual(t.events.slice(0, 2), ["publish", "sign-declined"]);
   await settle();
-  assert.deepEqual(t.events, ["publish", "declined"]);
+  assert.deepEqual(t.events, ["publish", "sign-declined", "declined"]);
   assert.equal(t.reports.length, 1);
   const r = t.reports[0]!;
   assert.equal(r.invoiceId, INVOICE);
   assert.equal(r.counter, 17);
   assert.match(r.signature, /^[0-9a-f]{128}$/);
-  const digest = createHash("sha256").update(`stebritra/declined/v1:${INVOICE}`, "utf8").digest();
-  assert.deepEqual(declinedDigest(INVOICE), digest);
-  assert.ok(verifyDigest(signer.publicKey, digest, Buffer.from(r.signature, "hex")));
+  const digest = createHash("sha256").update(`stebritra/declined/v1:${INVOICE}:17`, "utf8").digest();
+  assert.deepEqual(declinedDigest(INVOICE, 17), digest);
+  assert.notDeepEqual(declinedDigest(INVOICE, 18), digest);
+  assert.ok(verifyDigest(inner.publicKey, digest, Buffer.from(r.signature, "hex")));
   // Never a payment signature: nothing else was signed or relayed.
   assert.ok(!t.calls.some((c) => c.startsWith("sign") || c === "relay"));
+});
+
+test("declined report: its signature comes before the next press's payment signature", async () => {
+  let t!: ReturnType<typeof setup>;
+  const { signer } = recordingSigner(() => t.events, declinedDigest(INVOICE, 17));
+  let n = 0;
+  t = setup({
+    signer,
+    quote: quoteWithId(),
+    preflight: () => (n++ === 0 ? { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" } : { ok: true, remaining: 1n }),
+  });
+  const [a, b] = await Promise.all([t.gw.handle(uplink(T1)), t.gw.handle(uplink("01 0012 00000000 00000000 00"))]);
+  assert.equal(a!.result, Result.OverDailyLimit);
+  assert.equal(b!.result, Result.Paid);
+  await settle();
+  assert.deepEqual(
+    t.events.filter((e) => e !== "declined"),
+    ["publish", "sign-declined", "sign-payment", "publish"],
+  );
+  assert.equal(t.reports.length, 1);
 });
 
 test("declined report: not sent on success, type 2, quote failure, a refused quote, or in dry run", async () => {
@@ -225,17 +269,35 @@ test("declined report: not sent on success, type 2, quote failure, a refused quo
   assert.match(lines.join("\n"), /dry run: declined report skipped/);
 });
 
+test("declined report: not sent for a press answered by the deadline", async () => {
+  let t!: ReturnType<typeof setup>;
+  const { signer } = recordingSigner(() => t.events, declinedDigest("inv-1", 17));
+  t = setup({
+    signer,
+    pressDeadlineMs: 20,
+    preflight: async () => {
+      await settle(60);
+      return { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" };
+    },
+  });
+  const out = (await t.gw.handle(uplink(T1)))!;
+  assert.equal(out.reason, "deadline");
+  await settle(100); // the late preflight refusal arrives meanwhile
+  assert.deepEqual(t.reports, []);
+  assert.deepEqual(t.events, ["publish"]);
+});
+
 test("declined report: a failing, throwing or hanging report never changes or delays the downlink", async () => {
   const rejected = { ok: false, result: Result.OverPerTxLimit, reason: "OverPerTxLimit" } as const;
   const expected = { result: Result.OverPerTxLimit, counter: 17, amountMilli: 50, txPrefix: "00000000" };
   const brokenSigner: Signer = { kind: "chip", publicKey: Buffer.alloc(65), sign: async () => { throw new Error("chip busy"); } };
-  const variants: Opts[] = [
-    { declined: { ok: false, status: 503, error: "rpc_unavailable" } },
-    { declined: async () => { throw new Error("boom"); } },
-    { declined: () => new Promise<DeclinedResult>(() => {}) },
-    { signer: brokenSigner },
+  const variants: [Opts, RegExp | null][] = [
+    [{ declined: { ok: false, status: 503, error: "rpc_unavailable" } }, /"status":503,"error":"rpc_unavailable"/],
+    [{ declined: async () => { throw new Error("boom"); } }, /"err":"boom".*declined payment report failed/],
+    [{ declined: () => new Promise<DeclinedResult>(() => {}) }, null],
+    [{ signer: brokenSigner }, /"err":"chip busy".*declined payment report failed/],
   ];
-  for (const v of variants) {
+  for (const [v, warn] of variants) {
     const lines: string[] = [];
     const s = setup({ ...v, preflight: rejected, logLines: lines });
     const out = (await s.gw.handle(uplink(T1)))!;
@@ -246,7 +308,13 @@ test("declined report: a failing, throwing or hanging report never changes or de
     await settle();
     // The next press is handled normally.
     assert.equal((await s.gw.handle(uplink("01 0012 00000000 00000000 00")))!.result, Result.OverPerTxLimit);
-    if (v.declined && typeof v.declined !== "function") assert.match(lines.join("\n"), /declined payment report failed/);
+    await settle();
+    if (warn) {
+      const line = lines.find((l) => l.includes("declined payment report failed"));
+      assert.ok(line, `warn log for ${String(warn)}`);
+      assert.equal(JSON.parse(line).level, 40);
+      assert.match(line, warn);
+    }
   }
 });
 

@@ -181,9 +181,10 @@ export class Gateway {
       } else {
         log.info(logFields, "press handled");
         await this.#publish(downlink, outcome.counter);
-        // After the downlink is queued and without waiting: the report never delays or changes it.
+        // After the downlink is queued, so the report never delays or changes it; signed inside the
+        // press task, so it never slips in front of the next press's payment signature on the chip.
         // A press answered by the deadline is not reported (its late result is discarded).
-        if (ctx.declined && !ctx.expired) void this.#reportDeclined(ctx.declined.invoiceId, outcome.counter);
+        if (ctx.declined && !ctx.expired) await this.#reportDeclined(ctx.declined.invoiceId, outcome.counter);
       }
       return outcome;
     });
@@ -219,19 +220,29 @@ export class Gateway {
   /**
    * Tells the service that the wallet's preflight refused this invoice, so the owner panel shows
    * it as blocked (the service re-checks the preflight itself). The device signs
-   * `declinedDigest(invoiceId)` with the same signer as payments; that digest can never be a
-   * Soroban authorization payload (see `declinedDigest`). Fire-and-forget: failures are logged.
+   * `declinedDigest(invoiceId, counter)` with the same signer as payments; that digest can never be
+   * a Soroban authorization payload (see `declinedDigest`). Resolves once signed (or signing
+   * failed); the HTTP request is fire-and-forget. Never throws: failures are logged.
    */
   async #reportDeclined(invoiceId: string, counter: number): Promise<void> {
     const log = this.#d.log;
+    const failed = (err: unknown) => log.warn({ counter, invoiceId, err: err instanceof Error ? err.message : String(err) }, "declined payment report failed");
+    let signature: string;
     try {
-      const signature = (await this.#d.signer.sign(declinedDigest(invoiceId))).toString("hex");
-      const r = await this.#d.service.declined({ invoiceId, counter, signature });
-      if (r.ok) log.info({ counter, invoiceId, result: r.result, reason: r.reason }, "declined payment reported");
-      else log.warn({ counter, invoiceId, status: r.status, error: r.error }, "declined payment report failed");
+      signature = (await this.#d.signer.sign(declinedDigest(invoiceId, counter))).toString("hex");
     } catch (err) {
-      log.warn({ counter, invoiceId, err: err instanceof Error ? err.message : String(err) }, "declined payment report failed");
+      failed(err);
+      return;
     }
+    void (async () => {
+      try {
+        const r = await this.#d.service.declined({ invoiceId, counter, signature });
+        if (r.ok) log.info({ counter, invoiceId, result: r.result, reason: r.reason }, "declined payment reported");
+        else log.warn({ counter, invoiceId, status: r.status, error: r.error }, "declined payment report failed");
+      } catch (err) {
+        failed(err);
+      }
+    })();
   }
 
   #prune(): void {

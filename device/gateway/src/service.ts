@@ -43,7 +43,7 @@ export interface DeclinedReport {
   invoiceId: string;
   /** The sensor's press counter. */
   counter: number;
-  /** Hex of the device's 64-byte signature over `declinedDigest(invoiceId)`. */
+  /** Hex of the device's 64-byte signature over `declinedDigest(invoiceId, counter)`. */
   signature: string;
 }
 
@@ -53,15 +53,15 @@ export const DECLINED_PREFIX = "stebritra/declined/v1:";
 
 /**
  * Digest the device signs to report a declined payment: SHA-256 of the UTF-8 bytes
- * `"stebritra/declined/v1:" + invoiceId`.
+ * `"stebritra/declined/v1:" + invoiceId + ":" + counter` (counter in decimal, no padding).
  *
  * Domain separation: a Soroban authorization payload is SHA-256 of an XDR `HashIdPreimage`, which
  * starts with a 4-byte big-endian envelope type (a small integer, so `00 00 00 xx`). This preimage
  * starts with the ASCII bytes "steb", so the two can never be equal, and signing this digest can
  * never authorize a payment.
  */
-export function declinedDigest(invoiceId: string): Buffer {
-  return createHash("sha256").update(DECLINED_PREFIX + invoiceId, "utf8").digest();
+export function declinedDigest(invoiceId: string, counter: number): Buffer {
+  return createHash("sha256").update(`${DECLINED_PREFIX}${invoiceId}:${counter}`, "utf8").digest();
 }
 
 const QuoteBody = z.object({
