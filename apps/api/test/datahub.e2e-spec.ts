@@ -55,7 +55,7 @@ async function makeApp(env: Env, fake: FakeRpc): Promise<NestExpressApplication>
 
 function resetLimits(app: NestExpressApplication) {
   const big = () => new RateLimiter(10_000, 60_000);
-  Object.assign(app.get(DatahubRateLimits), { quote: big(), relay: big(), relayWallet: big(), declined: big(), data: big() });
+  Object.assign(app.get(DatahubRateLimits), { quote: big(), relay: big(), relayWallet: big(), declined: big(), declinedWallet: big(), data: big() });
 }
 
 const baseEnv = (): Env => ({
@@ -496,9 +496,9 @@ describe('data hub: quote, relay, records (e2e)', () => {
   });
 
   describe('POST /v1/data/declined', () => {
-    /** The device's signature over sha256("stebritra/declined/v1:" + invoiceId), as the gateway makes it. */
-    const declinedSig = (invoiceId: string, key = DEVICE.privateKey) =>
-      Buffer.from(p256Sign(key, Buffer.from(`stebritra/declined/v1:${invoiceId}`, 'utf8'))).toString('hex');
+    /** The device's signature over sha256("stebritra/declined/v1:" + invoiceId + ":" + counter), as the gateway makes it. */
+    const declinedSig = (invoiceId: string, counter = 70, key = DEVICE.privateKey) =>
+      Buffer.from(p256Sign(key, Buffer.from(`stebritra/declined/v1:${invoiceId}:${counter}`, 'utf8'))).toString('hex');
     const report = (invoiceId: string, signature = declinedSig(invoiceId), counter = 70) =>
       http.post('/v1/data/declined').send({ invoiceId, counter, signature });
     /** Preflight refuses with wallet error `code`; any other simulation would pass. */
@@ -532,11 +532,11 @@ describe('data hub: quote, relay, records (e2e)', () => {
       expect(item).toMatchObject({ kind: 'blocked', to: DATAHUB, amount: '500000', result: 2, reason: 'OverDailyLimit', txHash: null, counter: 70 });
     });
 
-    it('refuses a bad signature or another key with 400 bad_signature, before any simulation', async () => {
+    it('refuses a bad signature, another key, invoice or counter with 400 bad_signature, before any simulation', async () => {
       const q = await quote();
       preflightRefuses(5);
       const other = await quote();
-      for (const sig of [declinedSig(q.invoiceId, newP256Key().privateKey), declinedSig(other.invoiceId), '00'.repeat(64)]) {
+      for (const sig of [declinedSig(q.invoiceId, 70, newP256Key().privateKey), declinedSig(other.invoiceId), declinedSig(q.invoiceId, 71), '00'.repeat(64)]) {
         await report(q.invoiceId, sig).expect(400, { error: 'bad_signature' });
       }
       expect(fake.simulateTransaction).not.toHaveBeenCalled();
@@ -559,9 +559,13 @@ describe('data hub: quote, relay, records (e2e)', () => {
       await expect(prisma.relayAttempt.count({ where: { invoiceId: { in: [expired.invoiceId, paid.invoiceId] } } })).resolves.toBe(0);
     });
 
-    it('409 not_declined when preflight passes now; 503 when the RPC fails; nothing stored', async () => {
+    it('409 not_declined when preflight passes now or fails for a non-policy reason; 503 when the RPC fails; nothing stored', async () => {
       const q = await quote();
       fake.simulateTransaction.mockImplementation(async () => simSuccess());
+      await report(q.invoiceId).expect(409, { error: 'not_declined' });
+      preflightRefuses(7); // InvalidPolicy: not a limit the owner set
+      await report(q.invoiceId).expect(409, { error: 'not_declined' });
+      fake.simulateTransaction.mockImplementation(async () => simError('HostError: Error(Budget, ExceededLimit)'));
       await report(q.invoiceId).expect(409, { error: 'not_declined' });
       fake.simulateTransaction.mockRejectedValue(new Error('ECONNREFUSED'));
       await report(q.invoiceId).expect(503, { error: 'rpc_unavailable' });
@@ -581,6 +585,24 @@ describe('data hub: quote, relay, records (e2e)', () => {
         resetLimits(app);
       }
       expect(fake.simulateTransaction).not.toHaveBeenCalled();
+    });
+
+    it('rate-limits per wallet after the signature check: 429, no simulation, nothing stored', async () => {
+      const limits = app.get(DatahubRateLimits);
+      preflightRefuses(5);
+      try {
+        Object.assign(limits, { declinedWallet: new RateLimiter(1, 3_600_000) });
+        const [a, b] = [await quote(), await quote()];
+        // A forged report does not use the wallet's quota.
+        await report(a.invoiceId, declinedSig(a.invoiceId, 70, newP256Key().privateKey)).expect(400, { error: 'bad_signature' });
+        await report(a.invoiceId).expect(200, { result: 1, reason: 'OverPerTxLimit' });
+        expect(fake.simulateTransaction).toHaveBeenCalledTimes(1);
+        await report(b.invoiceId).expect(429, { error: 'rate_limited' });
+        expect(fake.simulateTransaction).toHaveBeenCalledTimes(1);
+        await expect(prisma.relayAttempt.count({ where: { invoiceId: b.invoiceId } })).resolves.toBe(0);
+      } finally {
+        resetLimits(app);
+      }
     });
   });
 

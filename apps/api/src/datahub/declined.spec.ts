@@ -16,34 +16,36 @@ describe('declined report signature', () => {
   const device = newP256Key();
   const keyHex = device.publicKeySec1.toString('hex');
 
-  it('is over sha256("stebritra/declined/v1:" + invoiceId), the digest the gateway signs', () => {
-    const pre = declinedPreimage(INVOICE);
-    expect(pre.toString('utf8')).toBe(`stebritra/declined/v1:${INVOICE}`);
+  it('is over sha256("stebritra/declined/v1:" + invoiceId + ":" + counter), the digest the gateway signs', () => {
+    const pre = declinedPreimage(INVOICE, 17);
+    expect(pre.toString('utf8')).toBe(`stebritra/declined/v1:${INVOICE}:17`);
+    expect(declinedPreimage(INVOICE, 0).toString('utf8')).toBe(`stebritra/declined/v1:${INVOICE}:0`);
     // Never a Soroban HashIdPreimage: those start with a 4-byte envelope type 00 00 00 xx.
     expect(pre.subarray(0, 3).equals(Buffer.alloc(3))).toBe(false);
   });
 
   it('accepts a low-S P-256 signature of the device key, and nothing else', () => {
-    const sig = Buffer.from(p256Sign(device.privateKey, declinedPreimage(INVOICE)));
-    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE), sig)).toBe(true);
+    const sig = Buffer.from(p256Sign(device.privateKey, declinedPreimage(INVOICE, 17)));
+    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE, 17), sig)).toBe(true);
     // Another invoice, another key, the high-S twin, a short signature, a bad key.
-    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE.replace('6f', '7f')), sig)).toBe(false);
-    expect(verifyDeviceSignature(newP256Key().publicKeySec1.toString('hex'), declinedPreimage(INVOICE), sig)).toBe(false);
+    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE.replace('6f', '7f'), 17), sig)).toBe(false);
+    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE, 18), sig)).toBe(false);
+    expect(verifyDeviceSignature(newP256Key().publicKeySec1.toString('hex'), declinedPreimage(INVOICE, 17), sig)).toBe(false);
     const s = BigInt('0x' + sig.subarray(32).toString('hex'));
     const high = Buffer.concat([sig.subarray(0, 32), Buffer.from((P256_N - s).toString(16).padStart(64, '0'), 'hex')]);
-    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE), high)).toBe(false);
-    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE), sig.subarray(0, 63))).toBe(false);
-    expect(verifyDeviceSignature('04abcd', declinedPreimage(INVOICE), sig)).toBe(false);
+    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE, 17), high)).toBe(false);
+    expect(verifyDeviceSignature(keyHex, declinedPreimage(INVOICE, 17), sig.subarray(0, 63))).toBe(false);
+    expect(verifyDeviceSignature('04abcd', declinedPreimage(INVOICE, 17), sig)).toBe(false);
   });
 
   it('accepts an Ed25519 signature over the 32-byte digest', () => {
     const { privateKey, publicKey } = generateKeyPairSync('ed25519');
     const raw = Buffer.from(publicKey.export({ format: 'jwk' }).x!, 'base64url').toString('hex');
-    const digest = createHash('sha256').update(declinedPreimage(INVOICE)).digest();
+    const digest = createHash('sha256').update(declinedPreimage(INVOICE, 17)).digest();
     const sig = sign(null, digest, privateKey);
-    expect(verifyDeviceSignature(raw, declinedPreimage(INVOICE), sig)).toBe(true);
-    expect(verifyDeviceSignature(raw, declinedPreimage(INVOICE), sign(null, declinedPreimage(INVOICE), privateKey))).toBe(false);
-    expect(verifyDeviceSignature(Buffer.alloc(32, 1).toString('hex'), declinedPreimage(INVOICE), sig)).toBe(false);
+    expect(verifyDeviceSignature(raw, declinedPreimage(INVOICE, 17), sig)).toBe(true);
+    expect(verifyDeviceSignature(raw, declinedPreimage(INVOICE, 17), sign(null, declinedPreimage(INVOICE, 17), privateKey))).toBe(false);
+    expect(verifyDeviceSignature(Buffer.alloc(32, 1).toString('hex'), declinedPreimage(INVOICE, 17), sig)).toBe(false);
   });
 });
 
@@ -67,9 +69,11 @@ describe('RelayerService.preflightOrThrow', () => {
 describe('DeclinedService.report', () => {
   const device = newP256Key();
   const keyHex = device.publicKeySec1.toString('hex');
-  const signature = Buffer.from(p256Sign(device.privateKey, declinedPreimage(INVOICE))).toString('hex');
+  const signature = Buffer.from(p256Sign(device.privateKey, declinedPreimage(INVOICE, 17))).toString('hex');
 
-  function setup(o: { invoice?: object | null; prior?: object | null; preflight?: () => Promise<string | null>; device?: object | null } = {}) {
+  function setup(
+    o: { invoice?: object | null; prior?: object | null; preflight?: () => Promise<string | null>; device?: object | null; walletLimited?: boolean } = {},
+  ) {
     const invoice =
       o.invoice === null
         ? null
@@ -81,8 +85,9 @@ describe('DeclinedService.report', () => {
     const devices = { findByWallet: vi.fn(async () => (o.device === null ? null : { walletId: WALLET, publicKey: keyHex, ...o.device })) };
     const relayer = { preflightOrThrow: vi.fn(o.preflight ?? (async () => 'HostError: Error(Contract, #6)')) };
     const attempts = { record: vi.fn(async () => true) };
-    const svc = new DeclinedService(prisma as never, devices as never, relayer as never, attempts as never);
-    return { svc, prisma, relayer, attempts };
+    const limits = { declinedWallet: { consume: vi.fn(() => !o.walletLimited) } };
+    const svc = new DeclinedService(prisma as never, devices as never, relayer as never, attempts as never, limits as never);
+    return { svc, prisma, relayer, attempts, limits };
   }
   const input = { invoiceId: INVOICE, counter: 17, signature };
 
@@ -111,19 +116,44 @@ describe('DeclinedService.report', () => {
       txHash: null,
     });
     expect(t.prisma.invoice.updateMany).not.toHaveBeenCalled();
+    // The earlier-report lookup uses the (walletId, …) index; the per-wallet limit is by wallet.
+    expect(t.prisma.relayAttempt.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { walletId: WALLET, invoiceId: INVOICE } }));
+    expect(t.limits.declinedWallet.consume).toHaveBeenCalledWith(`wallet:${WALLET}`);
   });
 
-  it('maps every wallet refusal like the relay does; others are 6 Error', async () => {
+  it('maps every wallet policy refusal like the relay does', async () => {
     for (const [code, result, reason] of [
       [5, 1, 'OverPerTxLimit'],
       [6, 2, 'OverDailyLimit'],
       [4, 3, 'PayeeNotAllowed'],
       [8, 4, 'KeyRevoked'],
-      [7, 6, 'Error'],
     ] as const) {
       const t = setup({ preflight: async () => `HostError: Error(Contract, #${code})` });
       await expect(t.svc.report(input)).resolves.toEqual({ result, reason });
     }
+  });
+
+  it('409 not_declined for any failure that is not a wallet policy refusal; nothing stored', async () => {
+    for (const err of [
+      'HostError: Error(Contract, #7)',
+      'HostError: Error(Contract, #10)',
+      'contract state is archived (restore needed)',
+      'simulation returned no result',
+      'HostError: Error(Auth, InvalidAction)',
+      'HostError: Error(Budget, ExceededLimit)',
+    ]) {
+      const t = setup({ preflight: async () => err });
+      expect(await status(t.svc.report(input))).toEqual({ status: 409, body: { error: 'not_declined' } });
+      expect(t.attempts.record).not.toHaveBeenCalled();
+    }
+  });
+
+  it('429 over the per-wallet limit: nothing looked up, simulated or stored', async () => {
+    const t = setup({ walletLimited: true });
+    expect(await status(t.svc.report(input))).toEqual({ status: 429, body: { error: 'rate_limited' } });
+    expect(t.prisma.relayAttempt.findFirst).not.toHaveBeenCalled();
+    expect(t.relayer.preflightOrThrow).not.toHaveBeenCalled();
+    expect(t.attempts.record).not.toHaveBeenCalled();
   });
 
   it('is idempotent: a stored refusal for the invoice is returned without a new check or row', async () => {
@@ -135,12 +165,14 @@ describe('DeclinedService.report', () => {
 
   it('refuses a bad signature (400) before any lookup of earlier reports or the chain', async () => {
     const t = setup();
-    const other = Buffer.from(p256Sign(newP256Key().privateKey, declinedPreimage(INVOICE))).toString('hex');
-    for (const sig of [other, '00'.repeat(64)]) {
+    const other = Buffer.from(p256Sign(newP256Key().privateKey, declinedPreimage(INVOICE, 17))).toString('hex');
+    const otherCounter = Buffer.from(p256Sign(device.privateKey, declinedPreimage(INVOICE, 18))).toString('hex');
+    for (const sig of [other, otherCounter, '00'.repeat(64)]) {
       expect(await status(t.svc.report({ ...input, signature: sig }))).toEqual({ status: 400, body: { error: 'bad_signature' } });
     }
     expect(t.prisma.relayAttempt.findFirst).not.toHaveBeenCalled();
     expect(t.relayer.preflightOrThrow).not.toHaveBeenCalled();
+    expect(t.limits.declinedWallet.consume).not.toHaveBeenCalled();
   });
 
   it('404 for an unknown invoice or wallet', async () => {
