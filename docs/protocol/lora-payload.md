@@ -41,7 +41,16 @@ an address that is not allowed (an "attacker"), and skips its own pre-check. The
 LoRaWAN class A only receives right after an uplink. Paying takes about 5–15 s, which is longer than
 the RX windows. So the result reaches the device on a later uplink. After a type 1 or type 2 uplink, the device sends a
 type 3 poll after **20 s**, and again every 30 s up to 3 times, until a port 11 downlink arrives.
+That is at most 4 polls in total (20 s, 50 s, 80 s, 110 s); after that the screen shows `NO ANSWER`.
 The gateway ignores polls; they exist to open receive windows.
+
+Device behaviour (agreed 2026-12-04):
+- While it waits for an answer, the device sends no new press and shows `BUSY`.
+- The press counter is not persistent: it restarts at 1 after a reboot. The gateway therefore treats
+  the same (type, counter) as a duplicate only within 10 minutes.
+- The gateway listens to `heltec-ab02s` only. Other devices in the application (for example
+  `lorakit-ra01schp`) also use FPort 10 with other formats and are ignored.
+- Radio: SF9 (DR3), ADR off, unconfirmed uplinks.
 
 ## Downlink, FPort 11, 11 bytes
 
