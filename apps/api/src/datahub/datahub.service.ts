@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { checkExpiration, InvalidEntryError, parseAuthEntry, type ValidEntry } from './entry-validation.js';
 import { checkInvoiceForPayment, INVOICE_TTL_MS, resolvePending, SETTLEABLE, type InvoiceCheck } from './invoice-state.js';
 import { DatahubRateLimits } from './rate-limits.js';
+import { RelayAttemptsService } from './relay-attempts.js';
 import { NetworkError, RelayerService, RelayerSettings, type PaymentOutcome } from './relayer.service.js';
 import type { RelayReason } from './results.js';
 
@@ -79,6 +80,7 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
     private readonly audit: AuditService,
     private readonly limits: DatahubRateLimits,
     private readonly settings: RelayerSettings,
+    private readonly attempts: RelayAttemptsService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
@@ -132,10 +134,27 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
 
     // Failing entries (bad signature, limits, balance) end here, without entering the queue.
     const rejected = await this.network(() => this.relayer.precheck(p));
-    if (rejected) return toResponse(rejected);
+    if (rejected) return this.answer(p, input, rejected);
 
     if (this.relayer.busy) throw httpError(HttpStatus.SERVICE_UNAVAILABLE, 'busy');
-    return toResponse(await this.network(() => this.relayer.exclusive(() => this.payExclusive(p, input))));
+    return this.answer(p, input, await this.network(() => this.relayer.exclusive(() => this.payExclusive(p, input))));
+  }
+
+  /** The relay's answer; a rejection (422) is also recorded for the owner panel's activity list. */
+  private async answer(p: ValidEntry, input: RelayInput, o: PaymentOutcome): Promise<RelayResponse> {
+    if (!o.ok) {
+      await this.attempts.record({
+        walletId: p.wallet,
+        to: p.to,
+        amount: p.amount,
+        result: o.result,
+        reason: o.reason,
+        invoiceId: input.invoiceId ?? null,
+        counter: input.record?.counter ?? null,
+        txHash: o.txHash ?? null,
+      });
+    }
+    return toResponse(o);
   }
 
   async records(wallet: string, limit: number) {

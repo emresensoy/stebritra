@@ -137,6 +137,9 @@ Response 422 (rejected by the wallet or the chain; `txHash` only if a transactio
 ```json
 { "ok": false, "result": 1, "reason": "OverPerTxLimit" }
 ```
+Every 422 is also stored (table `RelayAttempt`, capped per wallet) and shown as "blocked" in the
+owner panel (`owner-api.md`, Activity).
+
 Result codes match the LoRa downlink (`lora-payload.md`). `reason` strings:
 - 0: paid
 - 1: `OverPerTxLimit`

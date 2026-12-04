@@ -7,11 +7,12 @@ import { DatahubModule } from './datahub/datahub.module.js';
 import { HealthController } from './health/health.controller.js';
 import { IdentityModule } from './identity/identity.module.js';
 import { AppLoggerModule } from './logger.js';
+import { OwnerModule } from './owner/owner.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { StellarModule } from './stellar/stellar.module.js';
 
 @Module({
-  imports: [ConfigModule, AppLoggerModule, PrismaModule, AuditModule, StellarModule, IdentityModule, DatahubModule],
+  imports: [ConfigModule, AppLoggerModule, PrismaModule, AuditModule, StellarModule, IdentityModule, DatahubModule, OwnerModule],
   controllers: [HealthController],
   providers: [
     { provide: APP_PIPE, useValue: new StandardSchemaValidationPipe() },

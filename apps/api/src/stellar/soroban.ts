@@ -7,7 +7,7 @@ import type { Env } from '../config.js';
  */
 export type StellarRpc = Pick<
   rpc.Server,
-  'getLatestLedger' | 'getAccount' | 'simulateTransaction' | 'sendTransaction' | 'getTransaction'
+  'getLatestLedger' | 'getAccount' | 'simulateTransaction' | 'sendTransaction' | 'getTransaction' | 'getLedgerEntries'
 >;
 
 export const STELLAR_RPC = Symbol('STELLAR_RPC');
