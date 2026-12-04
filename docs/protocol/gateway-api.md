@@ -153,7 +153,9 @@ Other errors:
 - 400 `invalid_entry` with a `detail` field, when the entry fails validation or does not match
   the invoice or device. A malformed body is a plain 400;
 - 404 `unknown_wallet` / `unknown_invoice`;
-- 409 `invoice_paid` / `invoice_expired` / `invoice_pending` (with `txHash`);
+- 409 `invoice_paid` (with the paying `txHash`) / `invoice_expired` / `invoice_pending` (with `txHash`).
+  Two relays for the same invoice never both pay: exactly one gets 200, the other 409. Settling a
+  confirmed transaction is idempotent (relay, retry and sweep may race; one writes, the rest see it paid);
 - 429 `rate_limited` (per IP or per wallet);
 - 500 `not_recorded` with `txHash` (paid on chain, not yet recorded; the sweep records it);
 - 502 `network` (RPC failure). It has a `txHash` when a transaction was sent but its outcome is

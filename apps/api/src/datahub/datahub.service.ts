@@ -1,5 +1,6 @@
 import { HttpException, HttpStatus, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
+import { isUniqueViolation } from '../common/prisma-errors.js';
 import { ENV, type Env } from '../config.js';
 import { DevicesService } from '../devices/devices.service.js';
 import { Prisma, type Invoice } from '../generated/prisma/client.js';
@@ -256,6 +257,7 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
       await this.prisma.invoice.updateMany({ where: { id: inv.id, status: 'open' }, data: { status: 'expired' } });
     }
     if (check.error === 'invoice_pending') throw httpError(HttpStatus.CONFLICT, 'invoice_pending', { txHash: inv.txHash });
+    if (check.error === 'invoice_paid' && inv.txHash) throw httpError(HttpStatus.CONFLICT, 'invoice_paid', { txHash: inv.txHash });
     throw httpError(HttpStatus.CONFLICT, check.error);
   }
 
@@ -360,48 +362,71 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
    * After a confirmed payment: invoice → paid and the record (if not stored yet), in one DB
    * transaction. Returns false (and logs) if that failed: the money moved, so the caller must not
    * answer as if all was well; a pending invoice is settled later by the sweep.
+   *
+   * Idempotent: a relay, a retry and the sweep may settle the same confirmed transaction at the same
+   * time. The conditional update lets exactly one of them write (the others wait for its row lock
+   * and then match no row); an invoice already paid by this same transaction counts as settled.
    */
   private async settle(s: Settlement): Promise<boolean> {
     try {
-      await this.prisma.$transaction(async (db) => {
-        if (s.invoice) {
-          const { count } = await db.invoice.updateMany({
-            where: { id: s.invoice.id, status: { in: SETTLEABLE } },
-            data: { status: 'paid', txHash: s.txHash, paidAt: new Date(), pendingRecord: Prisma.DbNull },
-          });
-          if (count !== 1) throw new Error(`invoice ${s.invoice.id} was not payable at settlement`);
-          if (s.record && !(await db.dataRecord.findUnique({ where: { invoiceId: s.invoice.id } }))) {
-            await db.dataRecord.create({
-              data: {
-                walletId: s.wallet,
-                ttnDeviceId: s.record.ttnDeviceId,
-                counter: s.record.counter,
-                lat: s.record.lat ?? null,
-                lon: s.record.lon ?? null,
-                fix: s.record.fix,
-                receivedAt: new Date(s.record.receivedAt),
-                invoiceId: s.invoice.id,
-                txHash: s.txHash,
-              },
-            });
-          }
-        }
-        await this.audit.record(
-          {
-            actorKind: 'system',
-            action: 'datahub.relay_paid',
-            entityType: 'device_wallet',
-            entityId: s.wallet,
-            data: { txHash: s.txHash, to: s.to, amount: s.amount.toString(), invoiceId: s.invoice?.id ?? null },
-          },
-          db,
-        );
-      });
-      return true;
+      return await this.settleOnce(s);
     } catch (e) {
+      // A concurrent settlement may also win the unique record (P2002) before this one's update.
+      if (s.invoice && isUniqueViolation(e) && (await this.paidWith(s.invoice.id, s.txHash))) return true;
       this.log.error(`payment ${s.txHash} confirmed but not recorded: ${e instanceof Error ? e.message : String(e)}`);
       return false;
     }
+  }
+
+  private async paidWith(invoiceId: string, txHash: string): Promise<boolean> {
+    const cur = await this.prisma.invoice.findUnique({ where: { id: invoiceId }, select: { status: true, txHash: true } });
+    return cur?.status === 'paid' && cur.txHash === txHash;
+  }
+
+  /**
+   * One settlement attempt in a DB transaction. Throws on failure. Returns without writing when the
+   * invoice is already paid by this same transaction (the audit entry is written only once).
+   */
+  private async settleOnce(s: Settlement): Promise<true> {
+    await this.prisma.$transaction(async (db) => {
+      if (s.invoice) {
+        const { count } = await db.invoice.updateMany({
+          where: { id: s.invoice.id, status: { in: SETTLEABLE } },
+          data: { status: 'paid', txHash: s.txHash, paidAt: new Date(), pendingRecord: Prisma.DbNull },
+        });
+        if (count !== 1) {
+          const cur = await db.invoice.findUnique({ where: { id: s.invoice.id }, select: { status: true, txHash: true } });
+          if (cur?.status === 'paid' && cur.txHash === s.txHash) return; // settled concurrently
+          throw new Error(`invoice ${s.invoice.id} was not payable at settlement`);
+        }
+        if (s.record && !(await db.dataRecord.findUnique({ where: { invoiceId: s.invoice.id } }))) {
+          await db.dataRecord.create({
+            data: {
+              walletId: s.wallet,
+              ttnDeviceId: s.record.ttnDeviceId,
+              counter: s.record.counter,
+              lat: s.record.lat ?? null,
+              lon: s.record.lon ?? null,
+              fix: s.record.fix,
+              receivedAt: new Date(s.record.receivedAt),
+              invoiceId: s.invoice.id,
+              txHash: s.txHash,
+            },
+          });
+        }
+      }
+      await this.audit.record(
+        {
+          actorKind: 'system',
+          action: 'datahub.relay_paid',
+          entityType: 'device_wallet',
+          entityId: s.wallet,
+          data: { txHash: s.txHash, to: s.to, amount: s.amount.toString(), invoiceId: s.invoice?.id ?? null },
+        },
+        db,
+      );
+    });
+    return true;
   }
 
   private async network<T>(fn: () => Promise<T>): Promise<T> {

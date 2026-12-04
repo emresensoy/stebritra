@@ -136,7 +136,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
 
       // The same invoice cannot be paid twice.
       const again = await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(17) }).expect(409);
-      expect(again.body).toEqual({ error: 'invoice_paid' });
+      expect(again.body).toEqual({ error: 'invoice_paid', txHash: res.body.txHash });
       expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
     });
 
@@ -160,7 +160,11 @@ describe('data hub: quote, relay, records (e2e)', () => {
         http.post('/v1/relay').send({ authEntry: e2, invoiceId: q.invoiceId, record: record(19) }),
       ]);
       expect([a.status, b.status].sort((x, y) => x - y)).toEqual([200, 409]);
+      const [paid, refused] = a.status === 200 ? [a, b] : [b, a];
+      expect(['invoice_paid', 'invoice_pending']).toContain(refused.body.error);
+      expect(refused.body.txHash).toBe(paid.body.txHash);
       expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
+      await expect(prisma.dataRecord.count({ where: { invoiceId: q.invoiceId } })).resolves.toBe(1);
     });
 
     it('refuses an expired invoice with 409 and marks it expired', async () => {
@@ -258,7 +262,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
         const { q, txHash, authEntry } = await pendingQuote(31);
         fake.getTransaction.mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 7 });
         // A different entry with a forged record: the invoice settles with the stored record, no 200.
-        await relayFor(q, 999, 409, { error: 'invoice_paid' });
+        await relayFor(q, 999, 409, { error: 'invoice_paid', txHash });
         const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId }, include: { record: true } });
         expect(inv).toMatchObject({ status: 'paid', txHash, pendingRecord: null });
         expect(inv.record).toMatchObject({ counter: 31, txHash });
@@ -266,6 +270,26 @@ describe('data hub: quote, relay, records (e2e)', () => {
         const res = await relayFor(q, 31, 200, undefined, authEntry);
         expect(res.body).toEqual({ ok: true, txHash, ledger: LATEST + 7, result: 0 });
         expect(fake.simulateTransaction).not.toHaveBeenCalled();
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+      });
+
+      it('concurrent settlements of a landed tx (relays and the sweep) never answer 500', async () => {
+        const { q, txHash } = await pendingQuote(33);
+        fake.getTransaction.mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 7 });
+        const svc = app.get(DatahubService);
+        const [r1, r2, r3, swept] = await Promise.all([
+          relayFor(q, 33, 409),
+          relayFor(q, 33, 409),
+          relayFor(q, 33, 409),
+          svc.sweepPending(),
+        ]);
+        for (const r of [r1, r2, r3]) expect(r.body).toEqual({ error: 'invoice_paid', txHash });
+        expect(swept.errors).toBe(0);
+        const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId }, include: { record: true } });
+        expect(inv).toMatchObject({ status: 'paid', txHash });
+        expect(inv.record).toMatchObject({ counter: 33, txHash });
+        const audits = await prisma.auditLog.findMany({ where: { action: 'datahub.relay_paid', entityId: WALLET } });
+        expect(audits.filter((x) => (x.data as { txHash?: string }).txHash === txHash)).toHaveLength(1);
         expect(fake.sendTransaction).not.toHaveBeenCalled();
       });
 
