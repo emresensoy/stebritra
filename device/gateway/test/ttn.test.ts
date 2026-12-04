@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import pino from "pino";
-import { downlinkMessage, parseUplink, topics, TtnClient, type ConnectFn, type MqttClientLike, type TtnUplink } from "../src/ttn.ts";
+import { downlinkMessage, parseRxMetadata, parseUplink, topics, TtnClient, type ConnectFn, type MqttClientLike, type TtnUplink } from "../src/ttn.ts";
 
 const fixture = readFileSync(new URL("./fixtures/ttn-uplink.json", import.meta.url), "utf8");
 const log = pino({ level: "silent" });
@@ -62,6 +62,46 @@ test("parseUplink: recorded TTN message shape", () => {
   assert.equal(up.receivedAt, "2026-12-04T11:40:54.528602986Z");
   assert.equal(up.uplinkId, "as:up:01JEXAMPLE0000000000000000");
   assert.equal(up.simulated, false);
+  assert.deepEqual(up.rxMetadata, [{ gatewayId: "example-gateway", rssi: -34, snr: 12 }]);
+});
+
+test("parseUplink: rx_metadata of several gateways; malformed entries skipped, garbage values missing", () => {
+  const m = JSON.parse(fixture);
+  m.uplink_message.rx_metadata = [
+    { gateway_ids: { gateway_id: "emre-gateway-one", eui: "AA" }, rssi: -71, channel_rssi: -71, snr: 7.25 },
+    { gateway_ids: { gateway_id: "emre-gateway-ucuncu" }, rssi: -88.5 }, // snr 0 omitted (proto3)
+    // Packet Broker style: no gateway_id string.
+    { gateway_ids: { eui: "BB" }, packet_broker: { forwarder_net_id: "000013" }, rssi: -50, snr: 9 },
+    { gateway_ids: { gateway_id: 42 }, rssi: -40 },
+    { gateway_ids: { gateway_id: "" }, rssi: -40 },
+    { gateway_ids: "emre-gateway-one", rssi: -40 },
+    { rssi: -40, snr: 1 },
+    null,
+    "garbage",
+    7,
+    { gateway_ids: { gateway_id: "noisy-gateway" }, rssi: "-60", snr: null },
+    { gateway_ids: { gateway_id: "inf-gateway" }, rssi: Infinity, snr: Number.NaN }, // JSON turns these into null
+  ];
+  const up = parseUplink(JSON.stringify(m))!;
+  assert.deepEqual(up.rxMetadata, [
+    { gatewayId: "emre-gateway-one", rssi: -71, snr: 7.25 },
+    { gatewayId: "emre-gateway-ucuncu", rssi: -88.5, snr: undefined },
+    { gatewayId: "noisy-gateway", rssi: undefined, snr: undefined },
+    { gatewayId: "inf-gateway", rssi: undefined, snr: undefined },
+  ]);
+  assert.deepEqual(parseRxMetadata([{ gateway_ids: { gateway_id: "gw1" }, rssi: Infinity, snr: -3 }]), [{ gatewayId: "gw1", rssi: undefined, snr: -3 }]);
+});
+
+test("parseUplink: missing or non-array rx_metadata → empty list, the uplink is still accepted", () => {
+  const m = JSON.parse(fixture);
+  delete m.uplink_message.rx_metadata;
+  assert.deepEqual(parseUplink(JSON.stringify(m))!.rxMetadata, []);
+  for (const bad of [null, {}, "x", 3, { gateway_ids: { gateway_id: "gw1" } }]) {
+    m.uplink_message.rx_metadata = bad;
+    const up = parseUplink(JSON.stringify(m));
+    assert.ok(up, JSON.stringify(bad));
+    assert.deepEqual(up.rxMetadata, []);
+  }
 });
 
 test("parseUplink: proto3 zero values omitted, non-uplink messages rejected", () => {

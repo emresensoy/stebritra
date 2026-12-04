@@ -100,7 +100,7 @@ test("live testnet: type 1 pays, preflight rejects over limit, type 2 is rejecte
     publish: async (p) => void published.push(p),
     log: pino({ level: process.env.LOG_LEVEL ?? "silent" }),
   });
-  const up = (hex: string, fCnt: number) => ({ deviceId: "heltec-ab02s", devAddr: "x", uplinkId: `as:up:${fCnt}`, fPort: 10, fCnt, payload: Buffer.from(hex, "hex"), receivedAt: new Date().toISOString(), simulated: true });
+  const up = (hex: string, fCnt: number) => ({ deviceId: "heltec-ab02s", devAddr: "x", uplinkId: `as:up:${fCnt}`, fPort: 10, fCnt, payload: Buffer.from(hex, "hex"), receivedAt: new Date().toISOString(), simulated: true, rxMetadata: [] });
 
   // Type 1, 0.05 units: paid on-chain.
   const paid = (await gw.handle(up("010001" + "00".repeat(9), 1)))!;

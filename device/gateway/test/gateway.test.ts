@@ -130,6 +130,7 @@ function uplink(hex: string, over: Partial<TtnUplink> = {}): TtnUplink {
     payload: Buffer.from(hex.replace(/\s+/g, ""), "hex"),
     receivedAt: "2026-12-04T11:40:54.528Z",
     simulated: false,
+    rxMetadata: [],
     ...over,
   };
 }
