@@ -31,11 +31,3 @@ export function parseUnits(value: string): bigint {
   if (!UNITS_RE.test(value)) throw new MoneyFormatError(`not an integer amount: ${value}`);
   return BigInt(value);
 }
-
-export const BPS_DENOMINATOR = 10_000n;
-
-/** floor(amount * bps / 10000) */
-export function applyBps(amount: bigint, bps: number): bigint {
-  if (!Number.isInteger(bps) || bps < 0 || bps > 10_000) throw new RangeError(`bad bps: ${bps}`);
-  return (amount * BigInt(bps)) / BPS_DENOMINATOR;
-}

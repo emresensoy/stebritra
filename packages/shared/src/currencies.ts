@@ -1,5 +1,5 @@
-// Price currencies a listing may use. Fiat codes are the ones the mainnet Reflector Forex oracle
-// publishes (D-017, PoC 2026-12-04). Minor units follow ISO 4217.
+// Currencies the Reflector price client can convert to USDC. Fiat codes are the ones the mainnet
+// Reflector Forex oracle publishes (D-017, PoC 2026-12-04). Minor units follow ISO 4217.
 
 export const SETTLEMENT_CURRENCY = "USDC" as const;
 

@@ -1,6 +1,7 @@
 # ADR-0003: Platform-managed G-account wallets behind an adapter
 
 - Status: Accepted (D-005, 2026-12-03)
+- Note (2026-12-04): the marketplace is removed (D-021) and the owner panel signs with Freighter (D-023). The wallet module (`apps/api/src/wallet`) still creates a wallet per user at sign-in.
 - Date: 2026-12-03
 
 ## Context

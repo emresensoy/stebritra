@@ -1,6 +1,7 @@
 # ADR-0004: Chain is the source of truth for money, DB for workflow
 
 - Status: Accepted (D-006, 2026-12-03)
+- Note (2026-12-04): the escrow marketplace this ADR was written for is paused and its code was removed (D-021). Kept as history.
 - Date: 2026-12-03
 
 ## Context

@@ -1,5 +1,10 @@
 # Stebritra — Technical Architecture (Draft v0.1, 2026-12-03)
 
+> **History.** This document describes the escrow marketplace, which is paused; its code and tables
+> were removed on 2026-12-04 (D-019, D-021). The current product is the device wallet: see the root
+> `README.md`, `docs/protocol/` and the decision log. Identity, audit, notifications and the platform
+> wallet module described here still exist.
+
 Phase 3 deliverable. Scope: hackathon MVP on **Stellar testnet** (building period 2026-12-08 → 2026-12-20).
 
 **Status labels used in this document**

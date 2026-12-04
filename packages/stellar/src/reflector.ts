@@ -27,13 +27,13 @@ export interface OraclePrice {
 
 export interface UsdcQuote {
   currency: PriceCurrency;
-  /** Listing amount in minor units of `currency`. */
+  /** Amount in minor units of `currency`. */
   amountMinor: bigint;
   /** USDC base units (7 decimals), floor. */
   usdcBaseUnits: bigint;
-  /** Null for a USDC-priced listing. */
+  /** Null for a USDC amount. */
   fx: OraclePrice | null;
-  /** Null for a USDC-priced listing. */
+  /** Null for a USDC amount. */
   usdc: OraclePrice | null;
 }
 
@@ -186,7 +186,7 @@ export interface ReflectorPriceClientOptions {
 const FUTURE_SKEW_SECONDS = 300;
 const MAX_ORACLE_DECIMALS = 38;
 
-/** Quotes listing prices in USDC from the Reflector Forex and CEX & DEX Pulse oracles. */
+/** Quotes local-currency amounts in USDC from the Reflector Forex and CEX & DEX Pulse oracles. */
 export class ReflectorPriceClient {
   readonly #reader: ContractReader;
   readonly #forexId: string;
@@ -216,7 +216,7 @@ export class ReflectorPriceClient {
     this.#now = options.nowMs ?? Date.now;
   }
 
-  /** Any listing currency: USDC passes through unchanged; fiat goes through `fiatToUsdc`. */
+  /** Any supported currency: USDC passes through unchanged; fiat goes through `fiatToUsdc`. */
   async quote(currency: string, amountMinor: bigint): Promise<QuoteResult> {
     if (currency === SETTLEMENT_CURRENCY) {
       if (typeof amountMinor !== "bigint" || amountMinor < 0n) return err("invalid_amount", "amount must be a non-negative bigint");

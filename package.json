@@ -1,11 +1,11 @@
 {
   "name": "stebritra",
   "private": true,
-  "description": "Stebritra: marketplace with Stellar (Soroban) escrow, built for the Build Your Bridge hackathon",
+  "description": "Stebritra: wallets for machines on Stellar (Soroban), built for the Build Your Bridge hackathon",
   "packageManager": "pnpm@12.26.0",
   "engines": { "node": ">=24" },
   "scripts": {
-    "build": "pnpm -r --filter ./packages/** build && pnpm -r --filter ./apps/** build",
+    "build": "pnpm -r --filter \"./packages/**\" build && pnpm -r --filter \"./apps/**\" build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "lint": "pnpm -r lint"

@@ -19,8 +19,7 @@
   },
   "dependencies": {
     "@stebritra/shared": "workspace:*",
-    "@stellar/stellar-sdk": "^17.5.0",
-    "zod": "^4.6.7"
+    "@stellar/stellar-sdk": "^17.5.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
