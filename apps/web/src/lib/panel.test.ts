@@ -132,5 +132,6 @@ describe("describeAction", () => {
     expect(describeAction({ action: "withdraw", args: { amount: "10000000", to: G } }, W)).toContain(`to ${shortAddress(G)}`);
     expect(describeAction({ action: "revoke_key" }, W)).toMatch(/^revoke_key on /);
     expect(describeAction({ action: "accept_owner" }, W)).toMatch(/^accept_owner on .*you become the owner$/);
+    expect(describeAction({ action: "restore_key" }, W)).toMatch(/^rotate_key on .*sign payments again$/);
   });
 });

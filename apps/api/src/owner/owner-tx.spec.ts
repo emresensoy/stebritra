@@ -2,6 +2,9 @@ import { Account, Address, Asset, FeeBumpTransaction, Keypair, Networks, Operati
 import {
   checkOwnerTx,
   describeCall,
+  deviceKeyFromHex,
+  deviceKeyFromScVal,
+  deviceKeyScVal,
   InvalidOwnerTxError,
   MAX_I128,
   ownerOperation,
@@ -16,6 +19,8 @@ const WALLET = StrKey.encodeContract(Buffer.alloc(32, 7));
 const OTHER = StrKey.encodeContract(Buffer.alloc(32, 9));
 const OWNER = Keypair.random();
 const G = () => Keypair.random().publicKey();
+/** A registered P-256 device key (uncompressed point, hex). */
+const REG_KEY = '04' + 'ab'.repeat(64);
 
 const parse = (b: unknown) => OwnerTxBody.safeParse(b);
 const ok = (b: unknown): OwnerTxRequest => {
@@ -63,10 +68,18 @@ describe('OwnerTxBody', () => {
     expect(parse({ ...base, walletId: OWNER.publicKey(), action: 'revoke_key' }).success).toBe(false);
   });
 
+  it('restores the registered device key with rotate_key', () => {
+    const call = toOwnerCall(ok({ ...base, action: 'restore_key' }), REG_KEY.toUpperCase());
+    expect(call).toEqual({ fn: 'rotate_key', key: { type: 'P256', hex: REG_KEY } });
+    expect(describeCall(call)).toEqual({ keyType: 'P256', publicKey: REG_KEY });
+    expect(parse({ ...base, action: 'restore_key', args: { key: REG_KEY } }).success).toBe(false);
+    expect(() => toOwnerCall(ok({ ...base, action: 'restore_key' }), 'abcd')).toThrow(InvalidOwnerTxError);
+  });
+
   it('defaults the withdraw recipient to the source', () => {
-    expect(toOwnerCall(ok({ ...base, action: 'withdraw', args: { amount: '25' } }))).toEqual({ fn: 'withdraw', to: OWNER.publicKey(), amount: 25n });
+    expect(toOwnerCall(ok({ ...base, action: 'withdraw', args: { amount: '25' } }), REG_KEY)).toEqual({ fn: 'withdraw', to: OWNER.publicKey(), amount: 25n });
     const to = G();
-    expect(describeCall(toOwnerCall(ok({ ...base, action: 'withdraw', args: { amount: '25', to } })))).toEqual({ to, amount: '25' });
+    expect(describeCall(toOwnerCall(ok({ ...base, action: 'withdraw', args: { amount: '25', to } }), REG_KEY))).toEqual({ to, amount: '25' });
   });
 });
 
@@ -121,6 +134,7 @@ function addressAuth(contract: string, fn: string) {
 interface TxOpts {
   contract?: string;
   fn?: string;
+  args?: xdr.ScVal[];
   auth?: xdr.SorobanAuthorizationEntry[];
   fee?: string;
   ops?: number;
@@ -132,7 +146,7 @@ function ownerTx(o: TxOpts = {}) {
   const contract = o.contract ?? WALLET;
   const fn = o.fn ?? 'revoke_key';
   const hf = xdr.HostFunction.hostFunctionTypeInvokeContract(
-    new xdr.InvokeContractArgs({ contractAddress: new Address(contract).toScAddress(), functionName: fn, args: [] }),
+    new xdr.InvokeContractArgs({ contractAddress: new Address(contract).toScAddress(), functionName: fn, args: o.args ?? [] }),
   );
   const b = new TransactionBuilder(new Account(OWNER.publicKey(), '1'), { fee: o.fee ?? '10000', networkPassphrase: Networks.TESTNET });
   for (let i = 0; i < (o.ops ?? 1); i++) {
@@ -150,6 +164,17 @@ describe('checkOwnerTx', () => {
     }
     expect(checkOwnerTx(ownerTx({ auth: [] }), { requireSignature: true }).fn).toBe('revoke_key');
     expect(checkOwnerTx(ownerTx({ opSource: OWNER.publicKey() }), { requireSignature: true }).fn).toBe('revoke_key');
+  });
+
+  it('returns the new key of a rotate_key call and refuses malformed keys', () => {
+    const key = deviceKeyFromHex(REG_KEY);
+    const checked = checkOwnerTx(ownerTx({ fn: 'rotate_key', args: [deviceKeyScVal(key)] }), { requireSignature: true });
+    expect(checked).toEqual({ walletId: WALLET, fn: 'rotate_key', source: OWNER.publicKey(), rotateKey: key });
+    const ed = deviceKeyFromHex('11'.repeat(32));
+    expect(deviceKeyFromScVal(deviceKeyScVal(ed))).toEqual({ type: 'Ed25519', hex: '11'.repeat(32) });
+    const bad = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol('P256'), xdr.ScVal.scvBytes(Buffer.alloc(32))]);
+    expect(() => checkOwnerTx(ownerTx({ fn: 'rotate_key', args: [bad] }), { requireSignature: true })).toThrow(/DeviceKey/);
+    expect(() => checkOwnerTx(ownerTx({ fn: 'rotate_key' }), { requireSignature: true })).toThrow(/DeviceKey/);
   });
 
   const refused = (o: TxOpts, re: RegExp, requireSignature = true) => {

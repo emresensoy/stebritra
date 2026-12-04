@@ -128,7 +128,8 @@ Request:
 | `action` | `args` |
 |---|---|
 | `set_policy` | `{ "perTx": "10000000", "daily": "50000000", "payees": ["G…", "C…"] }`: positive i128 strings, `perTx` ≤ `daily`, at most 20 distinct plain G/C addresses (empty = any recipient). |
-| `revoke_key` | none. Permanent until the owner calls `rotate_key` (not offered in the panel). |
+| `revoke_key` | none. Permanent until the owner restores the key (`restore_key`). |
+| `restore_key` | none. Calls `rotate_key` with the device key registered with the service (`Device.publicKey`). `/v1/owner/submit` refuses a `rotate_key` to any other key, because the relay checks signatures against the registered key. |
 | `withdraw` | `{ "amount": "1000000", "to": "G… or C… (optional, default: source)" }` |
 | `accept_owner` | none |
 
@@ -164,7 +165,7 @@ Request: `{ "signedXdr": "base64 TransactionEnvelope" }`.
 The service accepts only:
 - a transaction (not a fee bump) with exactly one `invokeHostFunction` operation, with no other
   operation source than the transaction source (a G-address);
-- a call of `set_policy`, `revoke_key`, `withdraw` or `accept_owner` on a registered device wallet;
+- a call of `set_policy`, `revoke_key`, `rotate_key` (registered key only), `withdraw` or `accept_owner` on a registered device wallet;
 - only source-account authorization entries, each for that same call and without sub-invocations;
 - a fee of at most 1 XLM, and at least one signature.
 

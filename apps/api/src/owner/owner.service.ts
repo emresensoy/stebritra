@@ -156,7 +156,13 @@ export class OwnerService {
       throw httpError(HttpStatus.FORBIDDEN, 'not_owner', { detail: 'the source is not the wallet owner' });
     }
 
-    const call = toOwnerCall(req);
+    let call;
+    try {
+      call = toOwnerCall(req, device.publicKey);
+    } catch (e) {
+      if (e instanceof InvalidOwnerTxError) throw httpError(HttpStatus.CONFLICT, 'no_registered_key', { detail: e.detail });
+      throw e;
+    }
     let account;
     try {
       account = await this.rpcServer.getAccount(req.source);
@@ -227,7 +233,10 @@ export class OwnerService {
       if (e instanceof InvalidOwnerTxError) throw httpError(HttpStatus.BAD_REQUEST, 'invalid_tx', { detail: e.detail });
       throw e;
     }
-    await this.requireDevice(checked.walletId);
+    const device = await this.requireDevice(checked.walletId);
+    if (checked.rotateKey && checked.rotateKey.hex !== device.publicKey.toLowerCase()) {
+      throw httpError(HttpStatus.BAD_REQUEST, 'invalid_tx', { detail: 'rotate_key must restore the registered device key' });
+    }
     const ready = tx as Transaction;
     const txHash = Buffer.from(ready.hash()).toString('hex');
 

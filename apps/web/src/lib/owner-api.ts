@@ -37,7 +37,8 @@ export type OwnerAction =
   | { action: "set_policy"; args: { perTx: string; daily: string; payees: string[] } }
   | { action: "revoke_key" }
   | { action: "withdraw"; args: { amount: string; to?: string } }
-  | { action: "accept_owner" };
+  | { action: "accept_owner" }
+  | { action: "restore_key" };
 
 export interface BuiltTx {
   xdr: string;

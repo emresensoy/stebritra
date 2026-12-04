@@ -6,7 +6,7 @@ import { z } from 'zod';
  * Pure helpers: request validation, the contract call, and the checks on a signed transaction
  * before the service submits it.
  */
-export const OWNER_FUNCTIONS = ['set_policy', 'revoke_key', 'withdraw', 'accept_owner'] as const;
+export const OWNER_FUNCTIONS = ['set_policy', 'revoke_key', 'rotate_key', 'withdraw', 'accept_owner'] as const;
 export type OwnerFunction = (typeof OWNER_FUNCTIONS)[number];
 
 /** `Policy::payees` limit in the contract (MAX_PAYEES). */
@@ -56,6 +56,9 @@ export const OwnerTxBody = z.discriminatedUnion('action', [
     args: z.object({ amount: PositiveAmount, to: AnyAddress.optional() }).strict(),
   }),
   z.object({ ...base, action: z.literal('accept_owner'), args: NoArgs }),
+  // `rotate_key` back to the device key registered with the service (after a revoke). A different
+  // key would not match the relay's signature check, so the panel offers only the registered one.
+  z.object({ ...base, action: z.literal('restore_key'), args: NoArgs }),
 ]);
 export type OwnerTxRequest = z.infer<typeof OwnerTxBody>;
 
@@ -64,14 +67,50 @@ export type OwnerCall =
   | { fn: 'set_policy'; policy: { perTx: bigint; daily: bigint; payees: string[] } }
   | { fn: 'revoke_key' }
   | { fn: 'withdraw'; to: string; amount: bigint }
-  | { fn: 'accept_owner' };
+  | { fn: 'accept_owner' }
+  | { fn: 'rotate_key'; key: DeviceKeyValue };
 
-export function toOwnerCall(r: OwnerTxRequest): OwnerCall {
+/** `DeviceKey` of the contract: P-256 (65-byte uncompressed point) or Ed25519 (32 bytes). */
+export interface DeviceKeyValue {
+  type: 'P256' | 'Ed25519';
+  hex: string;
+}
+
+/** The registered device key (`Device.publicKey`, hex) as a `DeviceKey`. */
+export function deviceKeyFromHex(publicKeyHex: string): DeviceKeyValue {
+  const hex = publicKeyHex.toLowerCase();
+  if (/^04[0-9a-f]{128}$/.test(hex)) return { type: 'P256', hex };
+  if (/^[0-9a-f]{64}$/.test(hex)) return { type: 'Ed25519', hex };
+  throw new InvalidOwnerTxError('the registered device key is not a P-256 or Ed25519 public key');
+}
+
+/** `DeviceKey` as the contract expects it: a vec of the variant symbol and the key bytes. */
+export function deviceKeyScVal(k: DeviceKeyValue): xdr.ScVal {
+  return xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(k.type), xdr.ScVal.scvBytes(Buffer.from(k.hex, 'hex'))]);
+}
+
+/** Reads a `DeviceKey` argument back (hex), or null when it has another shape. */
+export function deviceKeyFromScVal(v: xdr.ScVal | undefined): DeviceKeyValue | null {
+  if (v?.type !== 'scvVec') return null;
+  const items = v.vec ?? [];
+  const [sym, bytes] = items;
+  if (items.length !== 2 || sym?.type !== 'scvSymbol' || bytes?.type !== 'scvBytes') return null;
+  const type = sym.sym.toString();
+  const hex = Buffer.from(bytes.bytes.value).toString('hex');
+  if (type === 'P256' && hex.length === 130) return { type, hex };
+  if (type === 'Ed25519' && hex.length === 64) return { type, hex };
+  return null;
+}
+
+/** The validated call. `registeredKeyHex` is the wallet's registered device key (for `restore_key`). */
+export function toOwnerCall(r: OwnerTxRequest, registeredKeyHex: string): OwnerCall {
   switch (r.action) {
     case 'set_policy':
       return { fn: 'set_policy', policy: { perTx: BigInt(r.args.perTx), daily: BigInt(r.args.daily), payees: [...r.args.payees] } };
     case 'withdraw':
       return { fn: 'withdraw', to: r.args.to ?? r.source, amount: BigInt(r.args.amount) };
+    case 'restore_key':
+      return { fn: 'rotate_key', key: deviceKeyFromHex(registeredKeyHex) };
     default:
       return { fn: r.action };
   }
@@ -84,6 +123,8 @@ export function describeCall(c: OwnerCall): Record<string, unknown> {
       return { perTx: c.policy.perTx.toString(), daily: c.policy.daily.toString(), payees: c.policy.payees };
     case 'withdraw':
       return { to: c.to, amount: c.amount.toString() };
+    case 'rotate_key':
+      return { keyType: c.key.type, publicKey: c.key.hex };
     default:
       return {};
   }
@@ -106,6 +147,8 @@ export function ownerOperation(walletId: string, c: OwnerCall): xdr.Operation {
       return w.call('set_policy', policyScVal(c.policy));
     case 'withdraw':
       return w.call('withdraw', new Address(c.to).toScVal(), nativeToScVal(c.amount, { type: 'i128' }));
+    case 'rotate_key':
+      return w.call('rotate_key', deviceKeyScVal(c.key));
     default:
       return w.call(c.fn);
   }
@@ -125,6 +168,8 @@ export interface CheckedOwnerTx {
   walletId: string;
   fn: OwnerFunction;
   source: string;
+  /** For `rotate_key`: the new device key (the caller checks it is the registered one). */
+  rotateKey?: DeviceKeyValue;
 }
 
 /**
@@ -162,6 +207,11 @@ export function checkOwnerTx(tx: Transaction | FeeBumpTransaction, opts: { requi
   }
   if (BigInt(tx.fee) > MAX_OWNER_TX_FEE) fail(`fee ${tx.fee} is above ${MAX_OWNER_TX_FEE} stroops`);
   if (opts.requireSignature && tx.signatures.length === 0) fail('the transaction is not signed');
+  if (fn === 'rotate_key') {
+    const key = deviceKeyFromScVal(call.args[0]);
+    if (call.args.length !== 1 || !key) fail('rotate_key needs one DeviceKey argument');
+    return { walletId, fn, source: tx.source, rotateKey: key };
+  }
   return { walletId, fn: fn as OwnerFunction, source: tx.source };
 }
 

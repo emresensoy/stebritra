@@ -193,5 +193,7 @@ export function describeAction(a: OwnerAction, walletId: string): string {
       return `withdraw from ${w}: ${formatUnits(a.args.amount)} USDC to ${a.args.to ? shortAddress(a.args.to) : "you (the owner)"}`;
     case "accept_owner":
       return `accept_owner on ${w}: you become the owner`;
+    case "restore_key":
+      return `rotate_key on ${w}: the registered device key can sign payments again`;
   }
 }

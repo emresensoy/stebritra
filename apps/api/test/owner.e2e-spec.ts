@@ -8,6 +8,7 @@ import { RateLimiter } from '../src/common/rate-limiter.js';
 import { ENV, loadEnv, type Env } from '../src/config.js';
 import { DatahubRateLimits } from '../src/datahub/rate-limits.js';
 import { RelayAttemptsService } from '../src/datahub/relay-attempts.js';
+import { ownerOperation } from '../src/owner/owner-tx.js';
 import { RelayerSettings } from '../src/datahub/relayer.service.js';
 import { PRICE_CLIENT } from '../src/owner/fx.service.js';
 import { OwnerRateLimits } from '../src/owner/owner.controller.js';
@@ -343,6 +344,23 @@ describe('owner panel API (e2e)', () => {
       const before = simulatedFns().filter((f) => f === 'info').length;
       await http.get(`/v1/wallets/${WALLET}`).expect(200);
       expect(simulatedFns().filter((f) => f === 'info').length).toBe(before + 1);
+    });
+
+    it('restores the registered device key and refuses a rotate_key to another key', async () => {
+      chain.keyActive = false;
+      const built = await build({ action: 'restore_key' }).expect(200);
+      const tx = TransactionBuilder.fromXDR(built.body.xdr, Networks.TESTNET) as Transaction;
+      tx.sign(OWNER);
+      await http.post('/v1/owner/submit').send({ signedXdr: tx.toXDR() }).expect(200);
+
+      const account = new Account(OWNER.publicKey(), '1');
+      const other = new TransactionBuilder(account, { fee: '10000', networkPassphrase: Networks.TESTNET })
+        .addOperation(ownerOperation(WALLET, { fn: 'rotate_key', key: { type: 'Ed25519', hex: '22'.repeat(32) } }))
+        .setTimeout(300)
+        .build();
+      other.sign(OWNER);
+      const res = await http.post('/v1/owner/submit').send({ signedXdr: other.toXDR() }).expect(400);
+      expect(res.body).toMatchObject({ error: 'invalid_tx', detail: 'rotate_key must restore the registered device key' });
     });
 
     it('answers a DUPLICATE submission with the current state, without a second audit row', async () => {

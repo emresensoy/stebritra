@@ -292,6 +292,16 @@ export function WalletCard({
                 Revoke device key
               </button>
             )}
+            {!wallet.keyActive && (
+              <button
+                type="button"
+                className={`${smallButton} border border-teal/50 px-3 py-2 text-teal`}
+                disabled={busy}
+                onClick={() => void run({ action: "restore_key" }, "Device key restored. The device can pay again.")}
+              >
+                Restore device key
+              </button>
+            )}
           </div>
           {form === "limits" && (
             <LimitsForm
@@ -392,8 +402,8 @@ export function WalletCard({
       >
         <p>The wallet forgets the device key. Every payment the device signs is refused from now on, also a copied or stolen device.</p>
         <p>
-          This is permanent until you set a new key with <code>rotate_key</code>, which this panel does not offer yet. The funds stay in
-          the wallet, and you can still withdraw them.
+          It stays revoked until you restore the registered device key with &ldquo;Restore device key&rdquo; (<code>rotate_key</code>). The
+          funds stay in the wallet, and you can still withdraw them.
         </p>
       </ConfirmDialog>
     </article>
