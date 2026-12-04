@@ -88,6 +88,8 @@ test("live testnet: type 1 pays, preflight rejects over limit, type 2 is rejecte
       relays.push(req);
       return relay(req);
     },
+    // No Stebritra service here: the declined report is not checked in this test.
+    declined: async () => ({ ok: false, status: 0, error: "no_service" }),
   };
   const published: Buffer[] = [];
   const gw = new Gateway({

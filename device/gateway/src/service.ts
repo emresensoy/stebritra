@@ -1,4 +1,5 @@
 // HTTP client for the Stebritra data service (docs/protocol/gateway-api.md).
+import { createHash } from "node:crypto";
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
 import { isResultCode, Result, type ResultCode } from "./payload.ts";
@@ -36,6 +37,33 @@ export type RelayResult =
   | { ok: true; status: number; result: 0; txHash: string; ledger: number }
   | { ok: false; status: number; result: ResultCode; reason: string; txHash?: string | undefined; detail?: string };
 
+/** Report of a payment the gateway's preflight refused (`POST /v1/data/declined`). */
+export interface DeclinedReport {
+  /** The quote's invoice id, as received (lowercase UUID). */
+  invoiceId: string;
+  /** The sensor's press counter. */
+  counter: number;
+  /** Hex of the device's 64-byte signature over `declinedDigest(invoiceId)`. */
+  signature: string;
+}
+
+export type DeclinedResult = { ok: true; status: number; result: ResultCode; reason: string } | { ok: false; status: number; error: string };
+
+export const DECLINED_PREFIX = "stebritra/declined/v1:";
+
+/**
+ * Digest the device signs to report a declined payment: SHA-256 of the UTF-8 bytes
+ * `"stebritra/declined/v1:" + invoiceId`.
+ *
+ * Domain separation: a Soroban authorization payload is SHA-256 of an XDR `HashIdPreimage`, which
+ * starts with a 4-byte big-endian envelope type (a small integer, so `00 00 00 xx`). This preimage
+ * starts with the ASCII bytes "steb", so the two can never be equal, and signing this digest can
+ * never authorize a payment.
+ */
+export function declinedDigest(invoiceId: string): Buffer {
+  return createHash("sha256").update(DECLINED_PREFIX + invoiceId, "utf8").digest();
+}
+
 const QuoteBody = z.object({
   invoiceId: z.string().min(1).max(128),
   payTo: z.string().refine((s) => StrKey.isValidEd25519PublicKey(s) || StrKey.isValidContract(s), "payTo must be a G… or C… address"),
@@ -56,6 +84,7 @@ const RelayRejected = z.object({
   reason: z.string().optional(),
   txHash: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
 });
+const DeclinedOk = z.object({ result: z.number().int(), reason: z.string().max(64) });
 const TxHashBody = z.object({ txHash: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(), ledger: z.number().int().optional() }).loose();
 const ErrorBody = z.object({ error: z.string().optional(), message: z.unknown().optional() }).loose();
 const DetailBody = z.object({ detail: z.string().max(200) }).loose();
@@ -110,6 +139,16 @@ export class ServiceClient {
     const p = QuoteBody.safeParse(r.json);
     if (!p.success) return { ok: false, status: r.status, error: "bad_quote" };
     return { ok: true, quote: { ...p.data, amount: BigInt(p.data.amount), expiresAt: new Date(p.data.expiresAt) } };
+  }
+
+  /** Reports a payment the preflight refused, so the owner panel can show it. Never throws. */
+  async declined(report: DeclinedReport): Promise<DeclinedResult> {
+    const r = await this.#post("/v1/data/declined", report, this.#opts.timeoutMs);
+    if (r.fail) return { ok: false, status: 0, error: r.error };
+    if (r.status !== 200 && r.status !== 201) return { ok: false, status: r.status, error: ServiceClient.errorOf(r.json, r.status) };
+    const p = DeclinedOk.safeParse(r.json);
+    if (!p.success || !isResultCode(p.data.result)) return { ok: false, status: r.status, error: "bad_declined_response" };
+    return { ok: true, status: r.status, result: p.data.result, reason: p.data.reason };
   }
 
   async relay(req: RelayRequest): Promise<RelayResult> {

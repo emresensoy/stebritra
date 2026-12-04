@@ -15,7 +15,7 @@ import {
   type ResultCode,
   type TelemetryUplink,
 } from "./payload.ts";
-import type { QuoteResult, RelayRecord, RelayRequest, RelayResult } from "./service.ts";
+import { declinedDigest, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRecord, type RelayRequest, type RelayResult } from "./service.ts";
 import { SerialQueue, type Signer } from "./signer.ts";
 import type { TtnUplink } from "./ttn.ts";
 
@@ -30,6 +30,7 @@ export interface ChainLike {
 export interface ServiceLike {
   quote(wallet: string, kind: "telemetry", bytes: number): Promise<QuoteResult>;
   relay(req: RelayRequest): Promise<RelayResult>;
+  declined(report: DeclinedReport): Promise<DeclinedResult>;
 }
 
 export interface GatewaySettings {
@@ -80,6 +81,8 @@ interface PressState {
 interface PressCtx {
   expired: boolean;
   amountMilli: number;
+  /** Set when the wallet's preflight refused a quoted payment: reported after the downlink. */
+  declined?: { invoiceId: string };
 }
 
 class DeadlineError extends Error {}
@@ -167,15 +170,20 @@ export class Gateway {
 
     log.info({ fCnt: up.fCnt, counter: msg.counter, type: msg.type, simulated: up.simulated }, msg.type === 1 ? "telemetry press" : "hacked-firmware press");
     return this.#queue.run(async () => {
-      const outcome = await this.#withDeadline(msg.type, msg.counter, (ctx) => (msg.type === 1 ? this.#telemetry(msg, up, ctx) : this.#hacked(msg, ctx)));
+      const ctx: PressCtx = { expired: false, amountMilli: 0 };
+      const outcome = await this.#withDeadline(msg.type, msg.counter, ctx, () => (msg.type === 1 ? this.#telemetry(msg, up, ctx) : this.#hacked(msg, ctx)));
       const downlink = Buffer.from(outcome.downlink, "hex");
       state.downlink = downlink;
       const logFields = { counter: outcome.counter, type: outcome.type, result: outcome.result, text: RESULT_NAMES[outcome.result], reason: outcome.reason, amountMilli: outcome.amountMilli, txHash: outcome.txHash, downlink: outcome.downlink };
       if (s.dryRun) {
         log.info(logFields, "dry run: downlink not published");
+        if (ctx.declined) log.info({ counter: outcome.counter, invoiceId: ctx.declined.invoiceId }, "dry run: declined report skipped");
       } else {
         log.info(logFields, "press handled");
         await this.#publish(downlink, outcome.counter);
+        // After the downlink is queued and without waiting: the report never delays or changes it.
+        // A press answered by the deadline is not reported (its late result is discarded).
+        if (ctx.declined && !ctx.expired) void this.#reportDeclined(ctx.declined.invoiceId, outcome.counter);
       }
       return outcome;
     });
@@ -185,8 +193,7 @@ export class Gateway {
    * Runs one press with a deadline. On expiry the press is answered with ERROR at once; the late
    * work checks `ctx.expired` before signing and before relaying, and its result is discarded.
    */
-  async #withDeadline(type: 1 | 2, counter: number, work: (ctx: PressCtx) => Promise<Outcome>): Promise<Outcome> {
-    const ctx: PressCtx = { expired: false, amountMilli: 0 };
+  async #withDeadline(type: 1 | 2, counter: number, ctx: PressCtx, work: () => Promise<Outcome>): Promise<Outcome> {
     let timer: NodeJS.Timeout | undefined;
     const deadline = new Promise<Outcome>((resolve) => {
       timer = setTimeout(() => {
@@ -196,7 +203,7 @@ export class Gateway {
       }, this.#d.settings.pressDeadlineMs);
     });
     try {
-      return await Promise.race([work(ctx), deadline]);
+      return await Promise.race([work(), deadline]);
     } finally {
       clearTimeout(timer);
     }
@@ -207,6 +214,24 @@ export class Gateway {
       () => void this.#d.log.info({ counter, downlink: downlink.toString("hex") }, "downlink queued"),
       (err) => void this.#d.log.error({ counter, err: err instanceof Error ? err.message : String(err) }, "downlink publish failed"),
     );
+  }
+
+  /**
+   * Tells the service that the wallet's preflight refused this invoice, so the owner panel shows
+   * it as blocked (the service re-checks the preflight itself). The device signs
+   * `declinedDigest(invoiceId)` with the same signer as payments; that digest can never be a
+   * Soroban authorization payload (see `declinedDigest`). Fire-and-forget: failures are logged.
+   */
+  async #reportDeclined(invoiceId: string, counter: number): Promise<void> {
+    const log = this.#d.log;
+    try {
+      const signature = (await this.#d.signer.sign(declinedDigest(invoiceId))).toString("hex");
+      const r = await this.#d.service.declined({ invoiceId, counter, signature });
+      if (r.ok) log.info({ counter, invoiceId, result: r.result, reason: r.reason }, "declined payment reported");
+      else log.warn({ counter, invoiceId, status: r.status, error: r.error }, "declined payment report failed");
+    } catch (err) {
+      log.warn({ counter, invoiceId, err: err instanceof Error ? err.message : String(err) }, "declined payment report failed");
+    }
   }
 
   #prune(): void {
@@ -300,6 +325,7 @@ export class Gateway {
       const pre = await this.#d.chain.preflight(quote.payTo, quote.amount);
       if (!pre.ok) {
         log.warn({ counter: msg.counter, result: pre.result, reason: pre.reason }, "preflight rejected, not signing");
+        ctx.declined = { invoiceId: quote.invoiceId };
         return this.#outcome(1, msg.counter, pre.result, ctx.amountMilli, pre.reason);
       }
       log.info({ counter: msg.counter, dailyLeft: pre.remaining.toString() }, "preflight ok");
