@@ -12,10 +12,6 @@ EnvironmentFile=/home/stebritra/infra/systemd/stebritra.env
 EnvironmentFile=/root/secrets/stebritra/db.env
 EnvironmentFile=/root/secrets/stebritra/google.env
 EnvironmentFile=/root/secrets/stebritra/stellar.env
-# The KEK stays root-only on disk; systemd hands the service a private copy (owned by the
-# service user, mode 0400) under $CREDENTIALS_DIRECTORY.
-LoadCredential=wallet-kek:/root/secrets/stebritra/wallet-kek
-Environment=WALLET_KEK_FILE=%d/wallet-kek
 ExecStart=/opt/node-24/bin/node dist/main.js
 Restart=on-failure
 RestartSec=5

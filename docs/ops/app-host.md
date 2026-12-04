@@ -23,9 +23,6 @@
   (`ProtectSystem=strict`, `ProtectHome=read-only`, no capabilities).
 - Non-secret settings: `infra/systemd/stebritra.env`. Secrets: `EnvironmentFile=` from
   `/root/secrets/stebritra/` (`db.env` for all; `google.env` and `stellar.env` for the API; `smtp.env` for the worker).
-- Wallet KEK: `LoadCredential=wallet-kek:/root/secrets/stebritra/wallet-kek`. The file on disk stays
-  root-only; the API reads its per-service copy at `$CREDENTIALS_DIRECTORY/wallet-kek`. The worker
-  never loads the KEK.
 - Deploy: as root on a clean `main`, run `infra/deploy.sh`. It installs dependencies, builds, runs
   `prisma migrate deploy`, installs the units and restarts the services, then checks `/health`.
 - Logs: `journalctl -u stebritra-api` (JSON lines, pino).

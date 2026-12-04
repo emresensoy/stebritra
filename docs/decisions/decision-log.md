@@ -46,3 +46,4 @@ never holds the device wallet's owner key.
 - The service records rejected relay attempts, so the panel can show blocked payments next to
   paid ones.
 - Rejected: custodial owner key on the server (simpler demo, but the server could drain wallets).
+- 2026-12-04: custodial per-user wallet and KEK removed (owner decision).
