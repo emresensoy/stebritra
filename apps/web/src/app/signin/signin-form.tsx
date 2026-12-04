@@ -7,9 +7,9 @@ import { primaryButton, secondaryButton, textInput, textLink } from "@/component
 import { apiPost } from "@/lib/api";
 import { googleStartHref, safeNextPath } from "@/lib/next-path";
 
-/** Messages for `/signin?error=…` (set by the API's Google callback). */
+/** Messages for `/signin?error=…`, set by the API when Google sign-in fails, is rate-limited or is off. */
 const ERROR_MESSAGES: Record<string, string> = {
-  google: "Google sign-in did not work. Try again, or use an email link instead.",
+  google: "Google sign-in is not available right now. Use an email link instead, or try Google again later.",
   google_link:
     "An account with this email already exists, and Google cannot confirm that address for it. " +
     "Sign in with an email link instead.",
@@ -19,7 +19,7 @@ type State =
   | { kind: "idle" }
   | { kind: "pending" }
   | { kind: "sent"; email: string }
-  | { kind: "error"; message: string };
+  | { kind: "error"; message: string; invalidEmail?: boolean };
 
 export function SignInForm() {
   const params = useSearchParams();
@@ -48,7 +48,7 @@ export function SignInForm() {
     } else if (res.status === 429) {
       setState({ kind: "error", message: "Too many sign-in requests. Wait a few minutes and try again." });
     } else if (res.status === 400) {
-      setState({ kind: "error", message: "Enter a valid email address." });
+      setState({ kind: "error", message: "Enter a valid email address.", invalidEmail: true });
     } else {
       setState({ kind: "error", message: "Something went wrong. Try again in a moment." });
     }
@@ -98,7 +98,7 @@ export function SignInForm() {
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             aria-describedby="email-status"
-            aria-invalid={state.kind === "error" || undefined}
+            aria-invalid={(state.kind === "error" && state.invalidEmail) || undefined}
             className={textInput}
             placeholder="you@example.com"
           />

@@ -18,21 +18,25 @@ const nextConfig: NextConfig = {
     },
   },
   // Dev request log would print /auth/verify?token=… (production does not log requests).
-  logging: { incomingRequests: { ignore: [/^\/auth\/verify/] } },
+  logging: { incomingRequests: { ignore: [/\/auth\/verify/] } },
   async rewrites() {
     return isDev ? [{ source: "/api/:path*", destination: `${apiOrigin}/:path*` }] : [];
   },
+  // Next answers `/path/` with a 308 to `/path`, and redirect responses never get the `headers()`
+  // below. For `/auth/verify/?token=…` that 308 would carry the token without no-store or
+  // no-referrer. So the built-in redirect is replaced by the same rule minus `/auth/verify/`,
+  // which is served directly (with the headers); the page then drops the token from the URL.
+  skipTrailingSlashRedirect: true,
+  async redirects() {
+    return [{ source: "/:path((?!auth/verify/$).+)/", destination: "/:path", permanent: true }];
+  },
   async headers() {
     // The magic-link page URL carries the sign-in token: never leak it via Referer or caches.
-    return [
-      {
-        source: "/auth/verify",
-        headers: [
-          { key: "Referrer-Policy", value: "no-referrer" },
-          { key: "Cache-Control", value: "no-store" },
-        ],
-      },
+    const tokenPageHeaders = [
+      { key: "Referrer-Policy", value: "no-referrer" },
+      { key: "Cache-Control", value: "no-store" },
     ];
+    return ["/auth/verify", "/auth/verify/"].map((source) => ({ source, headers: tokenPageHeaders }));
   },
 };
 

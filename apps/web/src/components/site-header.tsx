@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { smallButton, textLink } from "@/components/ui";
 import { apiGet, apiPost, type PublicUser } from "@/lib/api";
 
@@ -16,6 +16,16 @@ export function SiteHeader() {
   const [session, setSession] = useState<Session>({ kind: "loading" });
   const [pending, setPending] = useState(false);
   const [status, setStatus] = useState("");
+  const [focusSignIn, setFocusSignIn] = useState(false);
+  const signInLink = useRef<HTMLAnchorElement>(null);
+
+  // After sign-out the focused button disappears: put focus on the "Sign in" link instead.
+  useEffect(() => {
+    if (focusSignIn && session.kind === "anonymous") {
+      signInLink.current?.focus();
+      setFocusSignIn(false);
+    }
+  }, [focusSignIn, session.kind]);
 
   useEffect(() => {
     let cancelled = false;
@@ -38,6 +48,7 @@ export function SiteHeader() {
     // 401 on logout-all: the session is already gone, which is what the user wanted.
     if (res.ok || res.status === 401) {
       setSession({ kind: "anonymous" });
+      setFocusSignIn(true);
       setStatus(everywhere ? "Signed out on all devices." : "Signed out.");
     } else {
       setStatus("Sign-out failed. Try again.");
@@ -56,7 +67,7 @@ export function SiteHeader() {
         <nav aria-label="Account" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           {session.kind === "loading" && <span className="text-slate">…</span>}
           {session.kind === "anonymous" && (
-            <Link href="/signin" className={textLink}>
+            <Link ref={signInLink} href="/signin" className={textLink}>
               Sign in
             </Link>
           )}

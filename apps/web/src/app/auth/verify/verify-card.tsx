@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { primaryButton, textLink } from "@/components/ui";
 import { apiPost, type PublicUser } from "@/lib/api";
 import { safeNextPath, signinHref } from "@/lib/next-path";
@@ -16,16 +16,35 @@ type State =
 
 const NETWORK_ERROR = "Could not reach Stebritra. Check your connection and try again.";
 const RATE_LIMITED = "Too many attempts. Wait a few minutes and try again.";
+const GENERIC_ERROR = "Something went wrong. Try again.";
+
+function failureMessage(status: number): string {
+  if (status === 0) return NETWORK_ERROR;
+  if (status === 429) return RATE_LIMITED;
+  return GENERIC_ERROR;
+}
 
 /**
  * Magic-link confirm step. Loading the page only peeks (mail scanners pre-fetch links); the token
- * is consumed only when the user clicks "Sign in". The token is never logged or sent elsewhere.
+ * is consumed only when the user clicks "Sign in". The token is read from the URL once, kept in
+ * component state, and removed from the address bar and history. It is never logged.
  */
 export function VerifyCard() {
   const params = useSearchParams();
-  const token = params.get("token") ?? "";
-  const next = safeNextPath(params.get("next"));
+  // Read once: after replaceState below, the URL no longer holds the token.
+  const [token] = useState(() => params.get("token") ?? "");
+  const [next] = useState(() => safeNextPath(params.get("next")));
+  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<State>(token ? { kind: "checking" } : { kind: "invalid" });
+
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const linkRef = useRef<HTMLAnchorElement>(null);
+
+  useEffect(() => {
+    if (!token) return;
+    const url = next ? `/auth/verify?next=${encodeURIComponent(next)}` : "/auth/verify";
+    window.history.replaceState(window.history.state, "", url);
+  }, [token, next]);
 
   useEffect(() => {
     if (!token) return;
@@ -34,12 +53,20 @@ export function VerifyCard() {
       if (cancelled) return;
       if (res.ok) setState({ kind: "confirm", email: res.data.email, pending: false });
       else if (res.status === 400) setState({ kind: "invalid" });
-      else setState({ kind: "failed", message: res.status === 429 ? RATE_LIMITED : NETWORK_ERROR });
+      else setState({ kind: "failed", message: failureMessage(res.status) });
     });
     return () => {
       cancelled = true;
     };
-  }, [token]);
+  }, [token, attempt]);
+
+  // Move focus to the action of each new state (the button is disabled, so loses focus, while pending).
+  const focusKey =
+    state.kind === "confirm" ? (state.pending ? "pending" : `confirm:${state.error ?? ""}`) : state.kind;
+  useEffect(() => {
+    if (focusKey === "pending" || focusKey === "checking" || focusKey === "done") return;
+    (buttonRef.current ?? linkRef.current)?.focus();
+  }, [focusKey]);
 
   async function signIn() {
     if (state.kind !== "confirm" || state.pending) return;
@@ -55,26 +82,31 @@ export function VerifyCard() {
     } else if (res.status === 400) {
       setState({ kind: "invalid" });
     } else {
-      const message = res.status === 429 ? RATE_LIMITED : res.status === 0 ? NETWORK_ERROR : "Sign-in failed. Try again.";
-      setState({ ...state, pending: false, error: message });
+      setState({ ...state, pending: false, error: failureMessage(res.status) });
     }
   }
 
+  function retry() {
+    setState({ kind: "checking" });
+    setAttempt((n) => n + 1);
+  }
+
   return (
-    <div aria-live="polite" className="flex flex-col gap-4">
+    <div className="flex flex-col gap-4">
       {state.kind === "checking" && <p className="text-slate">Checking your sign-in link…</p>}
 
       {state.kind === "confirm" && (
         <>
-          <p className="text-lg">
+          <p id="verify-question" className="text-lg">
             Sign in as <span className="font-semibold text-teal">{state.email}</span>?
           </p>
           <button
+            ref={buttonRef}
             type="button"
             className={primaryButton}
             onClick={signIn}
             disabled={state.pending}
-            aria-disabled={state.pending}
+            aria-describedby="verify-question"
           >
             {state.pending ? "Signing in…" : "Sign in"}
           </button>
@@ -95,7 +127,7 @@ export function VerifyCard() {
       {state.kind === "invalid" && (
         <>
           <p role="alert">This sign-in link is invalid or has expired. Links work once and expire after 15 minutes.</p>
-          <Link href={signinHref(next)} className={textLink}>
+          <Link ref={linkRef} href={signinHref(next)} className={textLink}>
             Request a new link
           </Link>
         </>
@@ -104,13 +136,13 @@ export function VerifyCard() {
       {state.kind === "failed" && (
         <>
           <p role="alert">{state.message}</p>
-          <button type="button" className={primaryButton} onClick={() => window.location.reload()}>
+          <button ref={buttonRef} type="button" className={primaryButton} onClick={retry}>
             Try again
           </button>
         </>
       )}
 
-      {state.kind === "done" && <p>Signed in. Redirecting…</p>}
+      {state.kind === "done" && <p role="status">Signed in. Redirecting…</p>}
     </div>
   );
 }
