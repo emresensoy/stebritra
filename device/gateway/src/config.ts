@@ -6,7 +6,7 @@ export const SEC1_HEX = /^04[0-9a-f]{128}$/;
 const contractId = z.string().refine((s) => StrKey.isValidContract(s), "must be a C… contract address");
 const accountId = z.string().refine((s) => StrKey.isValidEd25519PublicKey(s), "must be a G… account address");
 /** TTN gateway id syntax: lowercase letters, digits and single inner dashes, 3–36 characters. */
-export const TTN_GATEWAY_ID_RE = /^[a-z0-9](?:-?[a-z0-9]){2,35}$/;
+export const TTN_GATEWAY_ID_RE = /^(?=.{3,36}$)[a-z0-9](?:-?[a-z0-9])+$/;
 const int = (min: number, max: number, def: number) => z.coerce.number().int().min(min).max(max).default(def);
 
 const EnvSchema = z.object({

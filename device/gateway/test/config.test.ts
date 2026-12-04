@@ -54,6 +54,16 @@ test("fleet mode: off when both keys are unset or empty, parsed when both are se
   assert.deepEqual(loadConfig({ ...base, TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: "gw1" }).fleet, { self: "gw1", members: ["gw1"] });
   const max = "a".repeat(36);
   assert.equal(loadConfig({ ...base, TTN_GATEWAY_ID: max, FLEET_GATEWAY_IDS: max }).fleet?.self, max);
+  const maxDashed = "a-".repeat(17) + "ab"; // 36 chars
+  assert.equal(loadConfig({ ...base, TTN_GATEWAY_ID: maxDashed, FLEET_GATEWAY_IDS: maxDashed }).fleet?.self, maxDashed);
+});
+
+test("fleet mode: the 36-character limit holds for ids with dashes too", () => {
+  const dashed37 = "a-".repeat(18) + "a";
+  assert.equal(dashed37.length, 37);
+  assert.throws(() => loadConfig({ ...base, TTN_GATEWAY_ID: dashed37, FLEET_GATEWAY_IDS: dashed37 }), /TTN_GATEWAY_ID is not a TTN gateway id/);
+  assert.throws(() => loadConfig({ ...base, TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: `gw1,${dashed37}` }), /is not a TTN gateway id/);
+  assert.throws(() => loadConfig({ ...base, TTN_GATEWAY_ID: "emre-gateway-one-with-a-very-long-name", FLEET_GATEWAY_IDS: "emre-gateway-one-with-a-very-long-name" }), /TTN_GATEWAY_ID is not/);
 });
 
 test("fleet mode: inconsistent or malformed keys are refused at startup", () => {
