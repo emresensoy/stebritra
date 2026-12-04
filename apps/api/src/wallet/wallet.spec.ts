@@ -51,6 +51,19 @@ describe('KEK file', () => {
     expect(() => loadKek(path)).toThrow(KekError);
   });
 
+  it('accepts a root-owned 0440 systemd credential only inside $CREDENTIALS_DIRECTORY', () => {
+    const path = join(dir, 'wallet-kek');
+    writeFileSync(path, randomBytes(32));
+    chmodSync(path, 0o440);
+    expect(loadKek(path, dir)).toHaveLength(32);
+    expect(() => loadKek(path, join(dir, 'elsewhere'))).toThrow(/mode 440/);
+    expect(() => loadKek(path, undefined)).toThrow(/mode 440/);
+    for (const mode of [0o444, 0o640, 0o460]) {
+      chmodSync(path, mode);
+      expect(() => loadKek(path, dir)).toThrow(KekError);
+    }
+  });
+
   it('refuses a key of the wrong size', () => {
     const path = join(dir, 'kek');
     writeFileSync(path, randomBytes(31), { mode: 0o600 });
