@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  describeAction,
   explorerAccount,
   explorerTx,
   formatAmount,
@@ -117,5 +118,19 @@ describe("addresses and labels", () => {
     expect(shortAddress(G)).toBe("GCNR…WC32");
     expect(reasonLabel("PayeeNotAllowed")).toBe("Recipient not on the payee list");
     expect(reasonLabel("Unknown")).toBe("Unknown");
+  });
+});
+
+describe("describeAction", () => {
+  const W = "C" + "A".repeat(55);
+  const G = "G" + "B".repeat(55);
+  it("summarises the call and its key arguments", () => {
+    expect(describeAction({ action: "set_policy", args: { perTx: "5000000", daily: "20000000", payees: [G] } }, W)).toBe(
+      `set_policy on ${shortAddress(W)}: 0.5 USDC per payment, 2 USDC per day, payees ${shortAddress(G)}`,
+    );
+    expect(describeAction({ action: "withdraw", args: { amount: "10000000" } }, W)).toBe(`withdraw from ${shortAddress(W)}: 1 USDC to you (the owner)`);
+    expect(describeAction({ action: "withdraw", args: { amount: "10000000", to: G } }, W)).toContain(`to ${shortAddress(G)}`);
+    expect(describeAction({ action: "revoke_key" }, W)).toMatch(/^revoke_key on /);
+    expect(describeAction({ action: "accept_owner" }, W)).toMatch(/^accept_owner on .*you become the owner$/);
   });
 });

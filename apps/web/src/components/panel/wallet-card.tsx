@@ -14,6 +14,7 @@ import {
   type WalletView,
 } from "@/lib/owner-api";
 import {
+  describeAction,
   DISPLAY_CURRENCIES,
   explorerAccount,
   explorerTx,
@@ -27,6 +28,7 @@ import {
   reasonLabel,
   shortAddress,
   spentPercent,
+  TESTNET_PASSPHRASE,
   toUsdcBaseUnits,
   usdcToLocalMinor,
   isAddress,
@@ -119,7 +121,11 @@ export function WalletCard({
         setStatus({ tone: "error", text: ownerErrorMessage(built.error, reason) });
         return false;
       }
-      setStatus({ tone: "info", text: "Check Freighter and confirm the transaction." });
+      if (built.data.networkPassphrase !== TESTNET_PASSPHRASE) {
+        setStatus({ tone: "error", text: "The server built this transaction for another network. Nothing was signed." });
+        return false;
+      }
+      setStatus({ tone: "info", text: `Check Freighter and confirm: ${describeAction(a, walletId)}.` });
       const signed = await signWithFreighter(built.data.xdr, address, built.data.networkPassphrase);
       if (!signed.ok) {
         setStatus({ tone: "error", text: signed.message });

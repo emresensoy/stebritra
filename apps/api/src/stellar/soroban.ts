@@ -18,8 +18,11 @@ export function networkPassphrase(env: Pick<Env, 'STELLAR_NETWORK'>): string {
   return Networks.TESTNET;
 }
 
+/** Per-request timeout of RPC calls, so a hanging RPC cannot hold a request or the relay queue. */
+export const RPC_TIMEOUT_MS = 10_000;
+
 export function createRpc(env: Pick<Env, 'STELLAR_RPC_URL'>): StellarRpc {
-  return new rpc.Server(env.STELLAR_RPC_URL, { allowHttp: env.STELLAR_RPC_URL.startsWith('http://') });
+  return new rpc.Server(env.STELLAR_RPC_URL, { allowHttp: env.STELLAR_RPC_URL.startsWith('http://'), timeout: RPC_TIMEOUT_MS });
 }
 
 /** A simulation that answered with an error (the RPC itself worked). */

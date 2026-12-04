@@ -22,6 +22,8 @@ import { decodeInstanceExtras, decodeWalletInfo, instanceKey, type InstanceExtra
 export class OwnerSettings {
   /** Wallet state cache (info, key, pending owner, balance). */
   cacheTtlMs = 15_000;
+  /** A failed read is remembered this long, so an unreadable wallet does not hit the RPC on every request. */
+  failedCacheTtlMs = 5_000;
   /** Wait for a submitted transaction (≤ 30 s). */
   pollTimeoutMs = 30_000;
   pollIntervalMs = 1_000;
@@ -56,6 +58,8 @@ export interface WalletView {
   day: number;
   readAt: string;
 }
+
+type TxState = { status: 'SUCCESS'; ledger: number } | { status: 'FAILED' | 'PENDING' };
 
 function httpError(status: HttpStatus, error: string, extra: Record<string, unknown> = {}): HttpException {
   return new HttpException({ error, ...extra }, status);
@@ -94,7 +98,7 @@ export class OwnerService {
   private readonly log = new Logger(OwnerService.name);
   private readonly passphrase: string;
   private readonly source: string;
-  private readonly cache = new Map<string, { at: number; value: Promise<WalletView> }>();
+  private readonly cache = new Map<string, { at: number; value: Promise<WalletView>; failed: boolean }>();
 
   constructor(
     @Inject(ENV) env: Env,
@@ -112,8 +116,10 @@ export class OwnerService {
   }
 
   /** Registered wallets whose on-chain owner is `owner`, and those where it is the pending owner. */
-  async walletsOf(owner: string): Promise<{ wallets: WalletView[]; pending: WalletView[]; unavailable: number }> {
-    const devices = await this.devices.list(this.settings.maxDevices);
+  async walletsOf(owner: string): Promise<{ wallets: WalletView[]; pending: WalletView[]; unavailable: number; truncated: boolean }> {
+    const found = await this.devices.list(this.settings.maxDevices + 1);
+    const truncated = found.length > this.settings.maxDevices;
+    const devices = found.slice(0, this.settings.maxDevices);
     const views = await mapLimit(devices, this.settings.readConcurrency, async (d) => {
       try {
         return await this.view(d);
@@ -127,6 +133,7 @@ export class OwnerService {
       wallets: read.filter((v) => v.owner === owner),
       pending: read.filter((v) => v.pendingOwner === owner && v.owner !== owner),
       unavailable: views.length - read.length,
+      truncated,
     };
   }
 
@@ -231,6 +238,12 @@ export class OwnerService {
       throw this.networkError('sendTransaction', e, txHash);
     }
     if (sent.status === 'TRY_AGAIN_LATER') throw httpError(HttpStatus.SERVICE_UNAVAILABLE, 'try_again_later');
+    if (sent.status === 'DUPLICATE') {
+      // Already submitted (e.g. a double click): report its current state; it was audited the first time.
+      const current = await this.statusOnce(txHash);
+      this.invalidate(checked.walletId);
+      return this.answer(txHash, current, true);
+    }
     if (sent.status === 'ERROR') {
       return {
         status: 422,
@@ -247,9 +260,14 @@ export class OwnerService {
       entityId: checked.walletId,
       data: { fn: checked.fn, source: checked.source, txHash, status: result.status },
     });
-    if (result.status === 'SUCCESS') return { status: 200, body: { txHash, status: 'SUCCESS', ledger: result.ledger } };
-    if (result.status === 'FAILED') return { status: 422, body: { error: 'tx_failed', txHash, status: 'FAILED' } };
-    return { status: 202, body: { txHash, status: 'PENDING' } };
+    return this.answer(txHash, result, false);
+  }
+
+  private answer(txHash: string, r: TxState, duplicate: boolean): { status: number; body: Record<string, unknown> } {
+    const dup = duplicate ? { duplicate: true } : {};
+    if (r.status === 'SUCCESS') return { status: 200, body: { txHash, status: 'SUCCESS', ledger: r.ledger, ...dup } };
+    if (r.status === 'FAILED') return { status: 422, body: { error: 'tx_failed', txHash, status: 'FAILED', ...dup } };
+    return { status: 202, body: { txHash, status: 'PENDING', ...dup } };
   }
 
   /** Drops cached state of one wallet (after an owner transaction). */
@@ -275,11 +293,14 @@ export class OwnerService {
 
   private view(device: Device, fresh = false): Promise<WalletView> {
     const hit = this.cache.get(device.walletId);
-    if (!fresh && hit && Date.now() - hit.at < this.settings.cacheTtlMs) return hit.value;
+    const ttl = hit?.failed ? this.settings.failedCacheTtlMs : this.settings.cacheTtlMs;
+    if (!fresh && hit && Date.now() - hit.at < ttl) return hit.value;
     const value = this.readChain(device);
-    this.cache.set(device.walletId, { at: Date.now(), value });
+    const entry = { at: Date.now(), value, failed: false };
+    this.cache.set(device.walletId, entry);
     value.catch(() => {
-      if (this.cache.get(device.walletId)?.value === value) this.cache.delete(device.walletId);
+      // Kept for `failedCacheTtlMs` from the failure.
+      if (this.cache.get(device.walletId) === entry) this.cache.set(device.walletId, { ...entry, at: Date.now(), failed: true });
     });
     return value;
   }
@@ -334,19 +355,33 @@ export class OwnerService {
     }
   }
 
-  private async waitFor(hash: string): Promise<{ status: 'SUCCESS'; ledger: number } | { status: 'FAILED' | 'PENDING' }> {
+  /** Polls until the transaction is final or the deadline passes, even if an RPC call hangs. */
+  private async waitFor(hash: string): Promise<TxState> {
     const deadline = Date.now() + this.settings.pollTimeoutMs;
     for (;;) {
-      try {
-        const res = await this.rpcServer.getTransaction(hash);
-        if (res.status === rpc.Api.GetTransactionStatus.SUCCESS) return { status: 'SUCCESS', ledger: res.ledger };
-        if (res.status === rpc.Api.GetTransactionStatus.FAILED) return { status: 'FAILED' };
-      } catch (e) {
-        this.log.warn(`getTransaction ${hash}: ${message(e)}`);
-      }
-      if (Date.now() >= deadline) return { status: 'PENDING' };
-      await new Promise((r) => setTimeout(r, this.settings.pollIntervalMs));
+      const r = await this.statusOnce(hash, Math.max(1, deadline - Date.now()));
+      if (r.status !== 'PENDING') return r;
+      if (Date.now() >= deadline) return r;
+      await new Promise((res) => setTimeout(res, Math.min(this.settings.pollIntervalMs, Math.max(0, deadline - Date.now()))));
     }
+  }
+
+  /** One `getTransaction`, bounded by `limitMs`; unknown, failed or late answers are PENDING. */
+  private async statusOnce(hash: string, limitMs = this.settings.pollTimeoutMs): Promise<TxState> {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<null>((res) => {
+      timer = setTimeout(() => res(null), limitMs);
+    });
+    try {
+      const res = await Promise.race([this.rpcServer.getTransaction(hash), late]);
+      if (res?.status === rpc.Api.GetTransactionStatus.SUCCESS) return { status: 'SUCCESS', ledger: res.ledger };
+      if (res?.status === rpc.Api.GetTransactionStatus.FAILED) return { status: 'FAILED' };
+    } catch (e) {
+      this.log.warn(`getTransaction ${hash}: ${message(e)}`);
+    } finally {
+      clearTimeout(timer);
+    }
+    return { status: 'PENDING' };
   }
 
   private networkError(what: string, e: unknown, txHash?: string): HttpException {

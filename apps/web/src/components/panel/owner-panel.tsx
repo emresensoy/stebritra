@@ -9,7 +9,7 @@ import { DISPLAY_CURRENCIES, isContractId, ownerErrorMessage, shortAddress, type
 
 type Rates = Partial<Record<"TRY" | "CLP", FxRate | null>>;
 type Connection = { kind: "idle" } | { kind: "connecting" } | { kind: "connected"; address: string };
-type Listing = { kind: "none" } | { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; wallets: WalletView[]; pending: WalletView[]; unavailable: number };
+type Listing = { kind: "none" } | { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; wallets: WalletView[]; pending: WalletView[]; unavailable: number; truncated: boolean };
 
 const FX_REFRESH_MS = 60_000;
 const CURRENCY_KEY = "stebritra.panel.currency";
@@ -55,7 +55,7 @@ export function OwnerPanel() {
   const loadWallets = useCallback(async (addr: string) => {
     setListing((l) => (l.kind === "ready" ? l : { kind: "loading" }));
     const res = await getOwnedWallets(addr);
-    setListing(res.ok ? { kind: "ready", ...res.data } : { kind: "error", message: ownerErrorMessage(res.error) });
+    setListing(res.ok ? { kind: "ready", ...res.data, truncated: res.data.truncated === true } : { kind: "error", message: ownerErrorMessage(res.error) });
   }, []);
 
   async function connect() {
@@ -210,6 +210,9 @@ export function OwnerPanel() {
         )}
         {listing.kind === "ready" && listed.length === 0 && (
           <p className="text-slate">No registered wallet is owned by this account.</p>
+        )}
+        {listing.kind === "ready" && listing.truncated && (
+          <p className="text-sm text-slate">Only the first 200 registered wallets were checked; some of yours may be missing.</p>
         )}
         {listing.kind === "ready" && listing.unavailable > 0 && (
           <p className="text-sm text-slate">{listing.unavailable} wallet(s) could not be read from the network right now.</p>

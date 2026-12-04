@@ -4,6 +4,8 @@
  * (BigInt() instead of literals: the web tsconfig targets ES2017.)
  */
 
+import type { OwnerAction } from "@/lib/owner-api";
+
 export const USDC_DECIMALS = 7;
 export const MAX_PAYEES = 20;
 export const TESTNET_PASSPHRASE = "Test SDF Network ; September 2015";
@@ -174,5 +176,22 @@ export function ownerErrorMessage(error: string, reason?: string): string {
       return "The exchange rate is too old to use right now.";
     default:
       return "Something went wrong. Try again in a moment.";
+  }
+}
+
+/** A short human summary of the call the owner is about to sign (shown next to the Freighter prompt). */
+export function describeAction(a: OwnerAction, walletId: string): string {
+  const w = shortAddress(walletId);
+  switch (a.action) {
+    case "set_policy": {
+      const payees = a.args.payees.length === 0 ? "any payee" : a.args.payees.map(shortAddress).join(", ");
+      return `set_policy on ${w}: ${formatUnits(a.args.perTx)} USDC per payment, ${formatUnits(a.args.daily)} USDC per day, payees ${payees}`;
+    }
+    case "revoke_key":
+      return `revoke_key on ${w}: the device key stops signing payments`;
+    case "withdraw":
+      return `withdraw from ${w}: ${formatUnits(a.args.amount)} USDC to ${a.args.to ? shortAddress(a.args.to) : "you (the owner)"}`;
+    case "accept_owner":
+      return `accept_owner on ${w}: you become the owner`;
   }
 }

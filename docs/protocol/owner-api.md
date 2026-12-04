@@ -54,10 +54,12 @@ Errors have the form `{ "error": "code", "detail"?: "…" }`. A malformed reques
 and answers:
 
 ```json
-{ "wallets": [ /* wallet state, owner = address */ ], "pending": [ /* pendingOwner = address */ ], "unavailable": 0 }
+{ "wallets": [ /* wallet state, owner = address */ ], "pending": [ /* pendingOwner = address */ ], "unavailable": 0, "truncated": false }
 ```
 
-`unavailable` counts registered wallets whose state could not be read.
+`unavailable` counts registered wallets whose state could not be read (a failed read is retried
+after 5 s, a good one is cached 15 s). `truncated` is true when more devices are registered than
+the 200 it scans.
 
 ### `GET /v1/wallets/:walletId`
 
@@ -168,7 +170,10 @@ The service accepts only:
 
 It submits the transaction and waits up to 30 s:
 - 200 `{ "txHash", "status": "SUCCESS", "ledger" }`;
-- 202 `{ "txHash", "status": "PENDING" }`: not confirmed in 30 s; check the hash later;
+- 202 `{ "txHash", "status": "PENDING" }`: not confirmed in 30 s (also when the RPC hangs; each RPC
+  call has a 10 s timeout); check the hash later;
+- a resubmission of the same transaction (RPC `DUPLICATE`) gets the same answers with
+  `"duplicate": true`, from its current status; it is audited only once;
 - 422 `{ "error": "tx_failed", "txHash", "status": "FAILED" }`, or `tx_rejected` (status `ERROR`)
   when the RPC refused it.
 

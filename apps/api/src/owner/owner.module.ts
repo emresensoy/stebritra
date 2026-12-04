@@ -1,5 +1,7 @@
 import { Module } from '@nestjs/common';
-import { ReflectorPriceClient } from '@stebritra/stellar';
+import { REFLECTOR_MAINNET, ReflectorPriceClient, SorobanSimulationReader } from '@stebritra/stellar';
+import { rpc } from '@stellar/stellar-sdk';
+import { RPC_TIMEOUT_MS } from '../stellar/soroban.js';
 import { DatahubModule } from '../datahub/datahub.module.js';
 import { DevicesModule } from '../devices/devices.module.js';
 import { FxService, PRICE_CLIENT } from './fx.service.js';
@@ -19,7 +21,13 @@ import { OwnerService, OwnerSettings } from './owner.service.js';
     OwnerRateLimits,
     FxService,
     // Mainnet Reflector oracles, read by simulation only (D-017). Tests override this token.
-    { provide: PRICE_CLIENT, useFactory: () => new ReflectorPriceClient() },
+    {
+      provide: PRICE_CLIENT,
+      useFactory: () =>
+        new ReflectorPriceClient({
+          reader: new SorobanSimulationReader({ server: new rpc.Server(REFLECTOR_MAINNET.rpcUrl, { timeout: RPC_TIMEOUT_MS }) }),
+        }),
+    },
   ],
 })
 export class OwnerModule {}

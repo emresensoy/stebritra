@@ -54,7 +54,7 @@ export interface SubmitResult {
 const enc = encodeURIComponent;
 
 export const getOwnedWallets = (address: string) =>
-  apiGet<{ wallets: WalletView[]; pending: WalletView[]; unavailable: number }>(`/v1/owner/${enc(address)}/wallets`);
+  apiGet<{ wallets: WalletView[]; pending: WalletView[]; unavailable: number; truncated?: boolean }>(`/v1/owner/${enc(address)}/wallets`);
 
 export const getWallet = (walletId: string) => apiGet<{ wallet: WalletView }>(`/v1/wallets/${enc(walletId)}`);
 
