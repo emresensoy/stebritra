@@ -9,7 +9,7 @@ export const CSRF_HEADER = "X-Stebritra-Csrf";
 
 export type ApiResult<T> =
   | { ok: true; status: number; data: T }
-  | { ok: false; status: number; error: string };
+  | { ok: false; status: number; error: string; body?: Record<string, unknown> };
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -64,7 +64,9 @@ async function request<T>(
   if (res.ok) return { ok: true, status: res.status, data: payload as T };
   const error =
     isRecord(payload) && typeof payload.error === "string" ? payload.error : `http_${res.status}`;
-  return { ok: false, status: res.status, error };
+  return isRecord(payload)
+    ? { ok: false, status: res.status, error, body: payload }
+    : { ok: false, status: res.status, error };
 }
 
 // `fetch` is read at call time (not captured at import) so tests and polyfills can replace it.

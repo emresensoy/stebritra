@@ -37,7 +37,7 @@ describe("apiPost", () => {
 
   it("returns the API error code on failure", async () => {
     const res = await apiPost("/auth/email/start", {}, mockFetch(jsonResponse(429, { error: "rate_limited" })));
-    expect(res).toEqual({ ok: false, status: 429, error: "rate_limited" });
+    expect(res).toEqual({ ok: false, status: 429, error: "rate_limited", body: { error: "rate_limited" } });
   });
 
   it("falls back to http_<status> for non-JSON or unexpected error bodies", async () => {
@@ -51,6 +51,7 @@ describe("apiPost", () => {
       ok: false,
       status: 400,
       error: "http_400",
+      body: { message: "x" },
     });
   });
 
@@ -83,6 +84,6 @@ describe("apiGet", () => {
 
   it("reports 401 as a failure", async () => {
     const res = await apiGet("/auth/me", mockFetch(jsonResponse(401, { error: "unauthenticated" })));
-    expect(res).toEqual({ ok: false, status: 401, error: "unauthenticated" });
+    expect(res).toEqual({ ok: false, status: 401, error: "unauthenticated", body: { error: "unauthenticated" } });
   });
 });
