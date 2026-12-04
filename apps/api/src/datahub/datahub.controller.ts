@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { SkipCsrf } from '../common/csrf.guard.js';
 import { ipKey } from '../common/rate-limiter.js';
 import { DatahubService } from './datahub.service.js';
+import { DeclinedService } from './declined.service.js';
 import { MAX_ENTRY_BASE64 } from './entry-validation.js';
 import { DatahubRateLimits } from './rate-limits.js';
 
@@ -34,6 +35,13 @@ const RelayBody = z
   // A paid invoice buys storage of a record, so the record comes with it.
   .refine((b) => !b.invoiceId || b.record, { path: ['record'], message: 'required with invoiceId' });
 
+const DeclinedBody = z.object({
+  invoiceId: z.uuid(),
+  counter: z.number().int().min(0).max(65_535),
+  // Raw 64 bytes for both device key types: P-256 r‖s, or Ed25519.
+  signature: z.string().regex(/^[0-9a-fA-F]{128}$/),
+});
+
 const DataQuery = z.object({
   wallet: WalletId,
   limit: z.coerce.number().int().min(1).max(100).default(50),
@@ -47,13 +55,15 @@ function tooMany(): HttpException {
  * Gateway ↔ service API (`docs/protocol/gateway-api.md`). Machine-to-machine JSON: no cookies or
  * sessions are read here, so a cross-site request carries no ambient authority and the CSRF
  * header is not required (`@SkipCsrf`). A relay is authenticated by the device's signature inside
- * the auth entry (checked on-chain); a quote only creates a short-lived open invoice.
+ * the auth entry (checked on-chain); a quote only creates a short-lived open invoice; a declined
+ * report by the device's signature over the invoice id, and the service re-checks the refusal.
  */
 @Controller('v1')
 @SkipCsrf()
 export class DatahubController {
   constructor(
     private readonly datahub: DatahubService,
+    private readonly declinedReports: DeclinedService,
     private readonly limits: DatahubRateLimits,
   ) {}
 
@@ -62,6 +72,14 @@ export class DatahubController {
   quote(@Body({ schema: QuoteBody }) body: z.infer<typeof QuoteBody>, @Req() req: Request) {
     if (!this.limits.quote.consume(ipKey(req.ip))) throw tooMany();
     return this.datahub.quote(body);
+  }
+
+  /** The gateway's wallet preflight refused a quoted payment; shown as blocked in the owner panel. */
+  @Post('data/declined')
+  @HttpCode(200)
+  declined(@Body({ schema: DeclinedBody }) body: z.infer<typeof DeclinedBody>, @Req() req: Request) {
+    if (!this.limits.declined.consume(ipKey(req.ip))) throw tooMany();
+    return this.declinedReports.report(body);
   }
 
   @Post('relay')

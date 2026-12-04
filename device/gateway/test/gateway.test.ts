@@ -1,12 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import pino from "pino";
 import { Keypair, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import { Chain, ChainError, type PreflightOk, type PreflightRejected, type RpcLike } from "../src/chain.ts";
 import { Gateway, type ChainLike, type GatewaySettings, type ServiceLike } from "../src/gateway.ts";
 import { decodeDownlink, Result } from "../src/payload.ts";
-import type { QuoteResult, RelayRequest, RelayResult } from "../src/service.ts";
+import { declinedDigest, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRequest, type RelayResult } from "../src/service.ts";
 import { SoftwareSigner, verifyDigest, type Signer } from "../src/signer.ts";
 import type { TtnUplink } from "../src/ttn.ts";
 
@@ -34,7 +34,7 @@ const noRpc = { simulateTransaction: async () => { throw new Error("no rpc in un
 
 interface Opts {
   quote?: QuoteResult;
-  preflight?: PreflightOk | PreflightRejected;
+  preflight?: PreflightOk | PreflightRejected | ((to: string, amount: bigint) => PreflightOk | PreflightRejected | Promise<PreflightOk | PreflightRejected>);
   simError?: ChainError;
   relay?: RelayResult | ((req: RelayRequest) => Promise<RelayResult>);
   signer?: Signer;
@@ -45,6 +45,7 @@ interface Opts {
   acceptSimulated?: boolean;
   latestLedger?: () => Promise<number>;
   logLines?: string[];
+  declined?: DeclinedResult | (() => Promise<DeclinedResult>);
 }
 
 function quoteOk(over: Partial<{ amount: bigint; token: string; expiresAt: Date; payTo: string }> = {}): QuoteResult {
@@ -55,10 +56,14 @@ function setup(o: Opts = {}) {
   const calls: string[] = [];
   const relays: RelayRequest[] = [];
   const published: Buffer[] = [];
+  const reports: DeclinedReport[] = [];
+  /** Order of downlink publishes and declined reports. */
+  const events: string[] = [];
   const real = new Chain({ rpcUrl: "http://x.invalid", networkPassphrase: "Test SDF Network ; September 2015", wallet, token, simSource: attacker, expirationLedgers: 60 }, noRpc);
   const chain: ChainLike = {
     async preflight(to, amount) {
       calls.push(`preflight ${to} ${amount}`);
+      if (typeof o.preflight === "function") return o.preflight(to, amount);
       return o.preflight ?? { ok: true, remaining: 4_500_000n };
     },
     async simulatedEntry(to, amount) {
@@ -89,6 +94,12 @@ function setup(o: Opts = {}) {
       const r = o.relay ?? { ok: true, status: 200, result: 0, txHash, ledger: 123 };
       return typeof r === "function" ? r(req) : r;
     },
+    async declined(report) {
+      events.push("declined");
+      reports.push(report);
+      const r = o.declined ?? { ok: true, status: 200, result: Result.OverDailyLimit, reason: "OverDailyLimit" };
+      return typeof r === "function" ? r() : r;
+    },
   };
   const signer = o.signer ?? new SoftwareSigner(randomBytes(32));
   const gw = new Gateway({
@@ -98,12 +109,13 @@ function setup(o: Opts = {}) {
     service,
     publish: async (p) => {
       if (o.publishFails) throw new Error("mqtt offline");
+      events.push("publish");
       published.push(p);
     },
     log: o.logLines ? pino({ level: "debug" }, { write: (l: string) => void o.logLines!.push(l) }) : log,
     now: o.now,
   });
-  return { gw, calls, relays, published, signer };
+  return { gw, calls, relays, published, signer, reports, events };
 }
 
 let fcnt = 100;
@@ -169,6 +181,140 @@ test("type 1: preflight rejection → downlink with the reason, never signs", as
     assert.equal(out.reason, reason);
     assert.ok(!s.calls.some((c) => c.startsWith("sign") || c === "relay"));
     assert.deepEqual(decodeDownlink(s.published[0]!), { result, counter: 17, amountMilli: 50, txPrefix: "00000000" });
+  }
+});
+
+/** Lets fire-and-forget work (the declined report's HTTP request) finish. */
+const settle = (ms = 20) => new Promise((r) => setTimeout(r, ms));
+const INVOICE = "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+const quoteWithId = (): QuoteResult => ({ ok: true, quote: { invoiceId: INVOICE, payTo, token, amount: 500_000n, expiresAt: new Date(Date.now() + 300_000) } });
+
+/**
+ * Wraps a signer like the chip (slow, one at a time is up to the caller): each finished signature
+ * is logged into `events` as declined report or payment.
+ */
+function recordingSigner(events: () => string[], declinedFor: Buffer): { signer: Signer; inner: SoftwareSigner } {
+  const inner = new SoftwareSigner(randomBytes(32));
+  const signer: Signer = {
+    kind: "software",
+    publicKey: inner.publicKey,
+    sign: async (d) => {
+      const sig = await inner.sign(d);
+      await settle(5);
+      events().push(Buffer.from(d).equals(declinedFor) ? "sign-declined" : "sign-payment");
+      return sig;
+    },
+  };
+  return { signer, inner };
+}
+
+test("type 1: preflight rejection → declined report signed after the downlink is published, then sent", async () => {
+  let t!: ReturnType<typeof setup>;
+  const { signer, inner } = recordingSigner(() => t.events, declinedDigest(INVOICE, 17));
+  t = setup({ signer, quote: quoteWithId(), preflight: { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" } });
+  const out = (await t.gw.handle(uplink(T1)))!;
+  assert.equal(out.result, Result.OverDailyLimit);
+  // Signed inside the press, after the publish; the request itself is not awaited.
+  assert.deepEqual(t.events.slice(0, 2), ["publish", "sign-declined"]);
+  await settle();
+  assert.deepEqual(t.events, ["publish", "sign-declined", "declined"]);
+  assert.equal(t.reports.length, 1);
+  const r = t.reports[0]!;
+  assert.equal(r.invoiceId, INVOICE);
+  assert.equal(r.counter, 17);
+  assert.match(r.signature, /^[0-9a-f]{128}$/);
+  const digest = createHash("sha256").update(`stebritra/declined/v1:${INVOICE}:17`, "utf8").digest();
+  assert.deepEqual(declinedDigest(INVOICE, 17), digest);
+  assert.notDeepEqual(declinedDigest(INVOICE, 18), digest);
+  assert.ok(verifyDigest(inner.publicKey, digest, Buffer.from(r.signature, "hex")));
+  // Never a payment signature: nothing else was signed or relayed.
+  assert.ok(!t.calls.some((c) => c.startsWith("sign") || c === "relay"));
+});
+
+test("declined report: its signature comes before the next press's payment signature", async () => {
+  let t!: ReturnType<typeof setup>;
+  const { signer } = recordingSigner(() => t.events, declinedDigest(INVOICE, 17));
+  let n = 0;
+  t = setup({
+    signer,
+    quote: quoteWithId(),
+    preflight: () => (n++ === 0 ? { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" } : { ok: true, remaining: 1n }),
+  });
+  const [a, b] = await Promise.all([t.gw.handle(uplink(T1)), t.gw.handle(uplink("01 0012 00000000 00000000 00"))]);
+  assert.equal(a!.result, Result.OverDailyLimit);
+  assert.equal(b!.result, Result.Paid);
+  await settle();
+  assert.deepEqual(
+    t.events.filter((e) => e !== "declined"),
+    ["publish", "sign-declined", "sign-payment", "publish"],
+  );
+  assert.equal(t.reports.length, 1);
+});
+
+test("declined report: not sent on success, type 2, quote failure, a refused quote, or in dry run", async () => {
+  const rejected = { ok: false, result: Result.PayeeNotAllowed, reason: "PayeeNotAllowed" } as const;
+  const paid = setup();
+  await paid.gw.handle(uplink(T1));
+  const hacked = setup({ preflight: rejected, relay: { ok: false, status: 422, result: Result.PayeeNotAllowed, reason: "PayeeNotAllowed" } });
+  await hacked.gw.handle(uplink(T2));
+  const noQuote = setup({ preflight: rejected, quote: { ok: false, status: 0, error: "timeout" } });
+  await noQuote.gw.handle(uplink(T1));
+  const refused = setup({ preflight: rejected, quote: quoteOk({ amount: 10_000_001n }) });
+  await refused.gw.handle(uplink(T1));
+  const lines: string[] = [];
+  const dry = setup({ preflight: rejected, dryRun: true, logLines: lines });
+  assert.equal((await dry.gw.handle(uplink(T1)))!.result, Result.PayeeNotAllowed);
+  await settle();
+  for (const s of [paid, hacked, noQuote, refused, dry]) assert.deepEqual(s.reports, []);
+  assert.match(lines.join("\n"), /dry run: declined report skipped/);
+});
+
+test("declined report: not sent for a press answered by the deadline", async () => {
+  let t!: ReturnType<typeof setup>;
+  const { signer } = recordingSigner(() => t.events, declinedDigest("inv-1", 17));
+  t = setup({
+    signer,
+    pressDeadlineMs: 20,
+    preflight: async () => {
+      await settle(60);
+      return { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" };
+    },
+  });
+  const out = (await t.gw.handle(uplink(T1)))!;
+  assert.equal(out.reason, "deadline");
+  await settle(100); // the late preflight refusal arrives meanwhile
+  assert.deepEqual(t.reports, []);
+  assert.deepEqual(t.events, ["publish"]);
+});
+
+test("declined report: a failing, throwing or hanging report never changes or delays the downlink", async () => {
+  const rejected = { ok: false, result: Result.OverPerTxLimit, reason: "OverPerTxLimit" } as const;
+  const expected = { result: Result.OverPerTxLimit, counter: 17, amountMilli: 50, txPrefix: "00000000" };
+  const brokenSigner: Signer = { kind: "chip", publicKey: Buffer.alloc(65), sign: async () => { throw new Error("chip busy"); } };
+  const variants: [Opts, RegExp | null][] = [
+    [{ declined: { ok: false, status: 503, error: "rpc_unavailable" } }, /"status":503,"error":"rpc_unavailable"/],
+    [{ declined: async () => { throw new Error("boom"); } }, /"err":"boom".*declined payment report failed/],
+    [{ declined: () => new Promise<DeclinedResult>(() => {}) }, null],
+    [{ signer: brokenSigner }, /"err":"chip busy".*declined payment report failed/],
+  ];
+  for (const [v, warn] of variants) {
+    const lines: string[] = [];
+    const s = setup({ ...v, preflight: rejected, logLines: lines });
+    const out = (await s.gw.handle(uplink(T1)))!;
+    assert.equal(out.result, Result.OverPerTxLimit);
+    assert.equal(out.reason, "OverPerTxLimit");
+    assert.equal(s.published.length, 1);
+    assert.deepEqual(decodeDownlink(s.published[0]!), expected);
+    await settle();
+    // The next press is handled normally.
+    assert.equal((await s.gw.handle(uplink("01 0012 00000000 00000000 00")))!.result, Result.OverPerTxLimit);
+    await settle();
+    if (warn) {
+      const line = lines.find((l) => l.includes("declined payment report failed"));
+      assert.ok(line, `warn log for ${String(warn)}`);
+      assert.equal(JSON.parse(line).level, 40);
+      assert.match(line, warn);
+    }
   }
 });
 

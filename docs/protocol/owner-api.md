@@ -85,7 +85,9 @@ Paid records and blocked relay attempts, newest first. `limit` is 1–100 (defau
 - `paid` items are the stored records (`DataRecord`) with their invoice's recipient and amount.
   Relayed payments without an invoice are not listed.
 - `blocked` items come from table `RelayAttempt`. The relay writes one row for every 422 answer
-  (codes and reasons as in `gateway-api.md`). `txHash` is set only when a transaction failed on chain.
+  (codes and reasons as in `gateway-api.md`). A payment the gateway's preflight refused is added
+  when the gateway reports it and the service has re-checked it (`POST /v1/data/declined`).
+  `txHash` is set only when a transaction failed on chain.
   The table keeps at most 60 rows per wallet per hour (a soft cap) and 30 days.
 - No coordinates are returned.
 

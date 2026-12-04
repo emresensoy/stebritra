@@ -52,10 +52,17 @@ export function isBalanceError(message: string): boolean {
  * A wallet policy error from preflight wins; otherwise a token balance error is 5; anything else 6.
  */
 export function mapPaymentFailure(preflightError: string | null, paymentError: string): Rejection {
-  if (preflightError !== null) {
-    const code = contractErrorCode(preflightError);
-    if (code !== null && WALLET_ERRORS[code]) return WALLET_ERRORS[code];
-  }
+  const policy = preflightError === null ? null : walletPolicyRejection(preflightError);
+  if (policy) return policy;
   if (isBalanceError(paymentError)) return NO_FUNDS;
   return OTHER;
+}
+
+/**
+ * The wallet policy refusal (codes 1–4) carried by a `preflight` simulation error, or null for any
+ * other failure (archived state, no result, a non-contract host error, another contract error).
+ */
+export function walletPolicyRejection(preflightError: string): Rejection | null {
+  const code = contractErrorCode(preflightError);
+  return (code !== null && WALLET_ERRORS[code]) || null;
 }

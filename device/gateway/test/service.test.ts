@@ -109,3 +109,24 @@ test("relay: other HTTP errors and bad bodies map to ERROR", async () => {
     if (!r.ok) assert.equal(r.reason, reason, `${status}`);
   }
 });
+
+test("declined: request shape and typed response", async () => {
+  const seen: Seen[] = [];
+  const report = { invoiceId: "6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b", counter: 17, signature: "ab".repeat(64) };
+  const r = await client(fakeFetch(200, { result: 2, reason: "OverDailyLimit" }, seen)).declined(report);
+  assert.deepEqual(seen, [{ url: "https://svc.test/api/v1/data/declined", method: "POST", body: report }]);
+  assert.deepEqual(r, { ok: true, status: 200, result: 2, reason: "OverDailyLimit" });
+});
+
+test("declined: errors are returned, never thrown", async () => {
+  const report = { invoiceId: "x", counter: 1, signature: "00" };
+  assert.deepEqual(await client(fakeFetch(400, { error: "bad_signature" })).declined(report), { ok: false, status: 400, error: "bad_signature" });
+  assert.deepEqual(await client(fakeFetch(409, { error: "not_declined" })).declined(report), { ok: false, status: 409, error: "not_declined" });
+  assert.deepEqual(await client(fakeFetch(503, "<html>")).declined(report), { ok: false, status: 503, error: "http_503" });
+  assert.deepEqual(await client(fakeFetch(200, { result: 9, reason: "x" })).declined(report), { ok: false, status: 200, error: "bad_declined_response" });
+  const refused = (async () => { throw new TypeError("fetch failed"); }) as unknown as FetchFn;
+  assert.deepEqual(await client(refused).declined(report), { ok: false, status: 0, error: "network" });
+  const slow = ((_u: unknown, init?: RequestInit) =>
+    new Promise((_r, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as unknown as FetchFn;
+  assert.deepEqual(await client(slow).declined(report), { ok: false, status: 0, error: "timeout" });
+});

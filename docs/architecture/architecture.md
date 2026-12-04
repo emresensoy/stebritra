@@ -13,7 +13,7 @@ Testnet only. Not audited.
 |---|---|---|---|
 | Device wallet contract | `contracts/device-wallet` | Stellar (Soroban) | Smart account. `__check_auth` verifies the device signature (P-256 via `secp256r1_verify`, or Ed25519) and enforces the owner's policy: per-payment cap, daily budget (UTC day), payee allow-list (≤ 20). Owner functions: `set_policy`, `revoke_key`, `rotate_key`, `withdraw`, `propose_owner`/`accept_owner`, `upgrade`. Read-only: `info`, `key`, `preflight`. |
 | Gateway daemon | `device/gateway` | LoRa gateway (HT-M2808, ATECC608A) | Reads sensor uplinks from The Things Network (MQTT), buys data storage for each reading, has the secure element sign the Soroban authorization payload, sends it to the relay, and answers the sensor with a LoRa downlink. |
-| API | `apps/api` (NestJS) | Stebritra server | Data hub (`/v1/data/quote`, `/v1/relay`, `/v1/data`), owner API (`/v1/owner/*`, `/v1/wallets/*`, `/v1/fx`), sign-in (email link, Google), audit log, email outbox. |
+| API | `apps/api` (NestJS) | Stebritra server | Data hub (`/v1/data/quote`, `/v1/relay`, `/v1/data/declined`, `/v1/data`), owner API (`/v1/owner/*`, `/v1/wallets/*`, `/v1/fx`), sign-in (email link, Google), audit log, email outbox. |
 | Web | `apps/web` (Next.js) | Stebritra server | Owner panel (`/panel`, Freighter) and sign-in pages. |
 | Shared packages | `packages/stellar`, `packages/shared` | API, web | Reflector price reads (TRY/CLP → USDC), money helpers. |
 | Database | PostgreSQL (Prisma) | Stebritra server | Devices, invoices, data records, relay attempts, users, sessions, audit log, email outbox. No keys. |
@@ -25,7 +25,9 @@ Testnet only. Not audited.
 2. The gateway asks the data hub for a quote (`POST /v1/data/quote`): invoice id, payee, USDC token,
    amount, 5-minute expiry. It refuses quotes over its own maximum or for another token.
 3. The gateway calls the wallet's `preflight(payee, amount)` by simulation. If the policy would
-   refuse the payment, nothing is signed and the sensor gets the reason.
+   refuse the payment, no payment is signed and the sensor gets the reason. After the downlink the
+   gateway reports the refusal (`POST /v1/data/declined`, signed by the device), and the service
+   re-checks it with its own preflight simulation before showing it as blocked in the owner panel.
 4. A recording simulation of `token.transfer(wallet, payee, amount)` yields the authorization entry.
    The gateway checks that it is exactly that one transfer, sets a short expiration (≈ 60 ledgers),
    and computes the SHA-256 authorization payload locally.
