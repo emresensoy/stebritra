@@ -3,13 +3,15 @@ import { APP_GUARD, APP_PIPE } from '@nestjs/core';
 import { AuditModule } from './audit/audit.service.js';
 import { CsrfGuard } from './common/csrf.guard.js';
 import { ConfigModule } from './config.module.js';
+import { DatahubModule } from './datahub/datahub.module.js';
 import { HealthController } from './health/health.controller.js';
 import { IdentityModule } from './identity/identity.module.js';
 import { AppLoggerModule } from './logger.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { StellarModule } from './stellar/stellar.module.js';
 
 @Module({
-  imports: [ConfigModule, AppLoggerModule, PrismaModule, AuditModule, IdentityModule],
+  imports: [ConfigModule, AppLoggerModule, PrismaModule, AuditModule, StellarModule, IdentityModule, DatahubModule],
   controllers: [HealthController],
   providers: [
     { provide: APP_PIPE, useValue: new StandardSchemaValidationPipe() },

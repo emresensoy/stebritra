@@ -11,8 +11,16 @@ authenticates itself: only the chip can produce it, and the wallet contract enfo
 ## Registered devices
 
 Table `Device`: `walletId` (C-address), `ttnDeviceId`, `publicKey` (from the wallet's `key()`),
-`ownerUserId`, `name`, `createdAt`. A demo seed command registers the Heltec + HT-M2808 pair.
-Only wallets in this table can use `/v1/relay`.
+`ownerUserId`, `name`, `createdAt`. Register a wallet with
+`pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s --name "HT-M2808 gateway"`.
+The command reads `key()` and `info()` from the chain. It refuses a revoked key and a wallet whose
+token is not the configured USDC SAC. Only wallets in this table can use `/v1/relay`.
+
+These endpoints are machine-to-machine JSON. They do not need the `X-Stebritra-Csrf` header.
+Rate limits (per API process):
+- quote: 30 per minute per IP;
+- relay: 30 per minute per IP, and 30 per hour per wallet;
+- `GET /v1/data`: 120 per minute per IP.
 
 ## 1. Quote: `POST /v1/data/quote`
 
@@ -20,6 +28,8 @@ Request:
 ```json
 { "wallet": "C…", "kind": "telemetry", "bytes": 12 }
 ```
+`kind`: lower case letters, digits and `_`, at most 32 characters. `bytes`: integer 0–65536.
+
 Response 200:
 ```json
 {
@@ -30,7 +40,13 @@ Response 200:
   "expiresAt": "ISO-8601 (now + 5 min)"
 }
 ```
-Errors: 404 `unknown_wallet`, 429 `rate_limited`.
+A wallet has at most 20 open invoices. A new quote expires the oldest open ones.
+
+Errors:
+- 400 (malformed body);
+- 404 `unknown_wallet`;
+- 429 `rate_limited`;
+- 503 `datahub_disabled` (the service has no data service account configured).
 
 ## 2. Relay: `POST /v1/relay`
 
@@ -42,52 +58,125 @@ Request:
   "record": { "ttnDeviceId": "heltec-ab02s", "counter": 17, "lat": 0, "lon": 0, "fix": false, "receivedAt": "ISO-8601" }
 }
 ```
+`record` is required when `invoiceId` is set: the invoice buys storage of that record. Without an
+invoice, `record` is optional and is not stored. `lat`/`lon` may be null or omitted.
 
-The service validates **before** submitting:
-- address credentials for a registered wallet;
-- root invocation = `transfer(from = wallet, to, amount)` on the configured USDC SAC;
-- no sub-invocations;
-- signature expiration ≤ current ledger + 120;
-- if `invoiceId` is set: the invoice is open and not expired, and `to` / `amount` equal it exactly.
+The service checks, in this order, and stops at the first failure:
+1. The entry itself, without the chain (400 `invalid_entry`). The entry must have:
+   - address credentials, either `address` or `addressV2`, for a contract address. Testnet
+     simulation returns `addressV2` (CAP-71). `addressWithDelegates` and source-account
+     credentials are refused;
+   - a 64-byte signature (`scvBytes`), so the entry is signed;
+   - root invocation = `transfer(from, to, amount)` on the configured USDC SAC, where:
+     - `from` is the credentials address;
+     - `to` is a plain G- or C-address (not muxed), but not the wallet itself;
+     - `amount` is an i128 above 0;
+   - no sub-invocations.
+2. The wallet is registered (else 404 `unknown_wallet`), and `record.ttnDeviceId` equals the
+   device's `ttnDeviceId` (else 400). Then the per-wallet rate limit.
+3. If `invoiceId` is set, the invoice must:
+   - exist;
+   - belong to this wallet;
+   - be open and not expired;
+   - have a token, `payTo` and `amount` equal to the entry's token, `to` and `amount` exactly.
+   A pending invoice is resolved first (see below).
+4. The signature expiration is from the latest ledger to the latest ledger + 120, inclusive.
+5. An enforcing simulation (the wallet's `__check_auth` runs). This happens outside the relayer's
+   queue, so failing entries never wait in it. It fails if the resource fee exceeds 0.1 XLM
+   (result 6).
 
-It then:
-1. builds an `invokeHostFunction` transaction from the relayer account with this entry;
-2. runs an enforcing simulation;
-3. signs, submits and waits (≤ 30 s).
+Only then does the payment join the relayer's queue. The queue sends one transaction at a time
+and holds at most 20 payments (else 503 `busy`). In the queue the service:
+1. checks the invoice again and builds the `invokeHostFunction` transaction from the relayer
+   account with this entry;
+2. simulates it again, assembles and signs it;
+3. marks the invoice `pending` with the transaction's hash **before** sending it;
+4. sends it and waits (≤ 30 s).
 
-On success it marks the invoice paid and stores `record` with the tx hash.
-If the simulation fails, it calls the wallet's `preflight(to, amount)` and maps the contract
-error to a reason. Without an invoice the relay still submits (the "hacked firmware" path). The
-chain is the only guard there.
+On success it marks the invoice paid and stores `record` with the tx hash. If the database write
+fails after a confirmed payment, the answer is 500 `not_recorded` with the `txHash`. The invoice
+stays pending, and the sweep settles it.
+If a simulation or the transaction fails, the invoice goes back to open. The service then
+simulates the wallet's `preflight(to, amount)`:
+- a wallet error maps to a reason: #5 → 1, #6 → 2, #4 → 3, #8 → 4;
+- if preflight passes and the token reported a balance error, the result is 5;
+- anything else is 6.
+
+Without an invoice the relay still submits (the "hacked firmware" path). The chain is the only
+guard there.
+
+### Pending payments
+
+A pending invoice stores:
+- the transaction's hash;
+- its upper time bound (60 s after it was built);
+- the SHA-256 of the auth entry's XDR;
+- the request's `record`.
+
+If the transaction is not confirmed within 30 s, or the send fails in transit, the answer is 502
+`network` with the `txHash`. The service never sends a second transaction for an invoice while
+the first may still land.
+
+A pending invoice is resolved by the next relay for it, and by a sweep that runs every 30 s. Both
+look up the stored hash:
+- **success**: the invoice is marked paid with the **stored** record. The relay answers 200 with
+  the stored `txHash` only if its `authEntry` is the stored entry, byte for byte. Any other entry
+  gets 409 `invoice_paid`. So after a 502, retry with the **same** `authEntry`;
+- **failed**, or **not found** more than 30 s after its time bound: the invoice goes back to open.
+  The relay then goes on as usual and may answer 409 `invoice_expired`;
+- **not found** before that: 409 `invoice_pending` with the stored `txHash`. Retry later.
+
+A paid invoice answers 200 with its `txHash` to a retry with the entry that paid it. It answers
+409 `invoice_paid` to any other entry.
 
 Response 200:
 ```json
 { "ok": true, "txHash": "hex", "ledger": 123, "result": 0 }
 ```
-Response 422 (rejected by the wallet or the chain):
+Response 422 (rejected by the wallet or the chain; `txHash` only if a transaction failed on chain):
 ```json
 { "ok": false, "result": 1, "reason": "OverPerTxLimit" }
 ```
-Result codes match the LoRa downlink (`lora-payload.md`):
+Result codes match the LoRa downlink (`lora-payload.md`). `reason` strings:
 - 0: paid
-- 1: OverPerTxLimit
-- 2: OverDailyLimit
-- 3: PayeeNotAllowed
-- 4: KeyRevoked
-- 5: insufficient balance
-- 6: other error
+- 1: `OverPerTxLimit`
+- 2: `OverDailyLimit`
+- 3: `PayeeNotAllowed`
+- 4: `KeyRevoked`
+- 5: `InsufficientBalance`
+- 6: `Error` (other error)
 
 Other errors:
-- 400 `invalid_entry` (with a detail field) when the entry fails validation;
-- 404 `unknown_wallet`;
-- 409 `invoice_paid` / `invoice_expired`;
-- 429 `rate_limited`;
-- 502 `network` (RPC failure).
+- 400 `invalid_entry` with a `detail` field, when the entry fails validation or does not match
+  the invoice or device. A malformed body is a plain 400;
+- 404 `unknown_wallet` / `unknown_invoice`;
+- 409 `invoice_paid` / `invoice_expired` / `invoice_pending` (with `txHash`);
+- 429 `rate_limited` (per IP or per wallet);
+- 500 `not_recorded` with `txHash` (paid on chain, not yet recorded; the sweep records it);
+- 502 `network` (RPC failure). It has a `txHash` when a transaction was sent but its outcome is
+  unknown;
+- 503 `relay_disabled` (no relayer account configured) / `datahub_disabled` / `busy` (relayer
+  queue full; retry later).
 
 ## 3. Records: `GET /v1/data?wallet=C…&limit=50`
 
 The paid records with their tx hashes, newest first, for the owner panel and the demo screen.
-It is public in the demo. The `lat`/`lon` fields are rounded to 2 decimals in the response.
+It is public in the demo. `wallet` is required; `limit` is 1–100 (default 50).
+
+Response 200:
+```json
+{
+  "records": [
+    {
+      "id": "uuid", "wallet": "C…", "ttnDeviceId": "heltec-ab02s", "counter": 17,
+      "lat": 38.42, "lon": 27.14, "fix": true, "receivedAt": "ISO-8601",
+      "invoiceId": "uuid", "kind": "telemetry", "amount": "500000", "token": "C…",
+      "txHash": "hex", "createdAt": "ISO-8601"
+    }
+  ]
+}
+```
+The `lat`/`lon` fields are rounded to 2 decimals.
 
 ## Gateway flow (per LoRa uplink)
 
@@ -96,10 +185,21 @@ It is public in the demo. The `lat`/`lon` fields are rounded to 2 decimals in th
    1. `quote`;
    2. wallet `preflight(payTo, amount)` by simulation. On a failure, send the downlink with that
       reason and do not sign.
-   3. Build the transfer and run a recording simulation for the auth entry.
+   3. Build the transfer and run a recording simulation for the auth entry (it returns `addressV2`
+      credentials).
    4. Sign the payload with `stebritra-hw sign-digest` and normalize to low-S.
-   5. Call `relay` with the invoice and the record.
+   5. Call `relay` with the invoice and the record. On 502 with a `txHash`, or on 409
+      `invoice_pending`, call `relay` again later with the same invoice and the **same**
+      `authEntry`. The service resolves the stored transaction first. On 500 `not_recorded`, the
+      payment went through; report it as paid with that `txHash`.
 3. Type 2: build `transfer(wallet → attacker, amount × 10^4)` and sign it without `preflight`. Then
    call `relay` without an invoice. The expected answer is 422 `PayeeNotAllowed` or `OverPerTxLimit`.
+   Build this entry **without a simulation**: a recording simulation fails before signing. It
+   fails with a SAC balance error (#10) when the amount exceeds the wallet balance, and with #13
+   or #14 when the attacker has no USDC trustline or no account. Build the
+   `SorobanAuthorizedInvocation` by hand and sign it with SDK `authorizeInvocation`, with
+   `publicKey` = the wallet and a callback that signs with the chip. The service accepts the
+   resulting `address` credentials. `apps/api/test/datahub.live.e2e-spec.ts` (`handBuiltEntry`)
+   shows how.
 4. Publish the downlink on `v3/wl55-buton@ttn/devices/heltec-ab02s/down/push` (FPort 11,
    `priority: HIGH`, unconfirmed). Use replace semantics so that only the latest answer is queued.

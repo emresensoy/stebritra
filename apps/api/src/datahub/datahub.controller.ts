@@ -1,0 +1,85 @@
+import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Post, Query, Req, Res } from '@nestjs/common';
+import { StrKey } from '@stellar/stellar-sdk';
+import type { Request, Response } from 'express';
+import { z } from 'zod';
+import { SkipCsrf } from '../common/csrf.guard.js';
+import { ipKey } from '../common/rate-limiter.js';
+import { DatahubService } from './datahub.service.js';
+import { MAX_ENTRY_BASE64 } from './entry-validation.js';
+import { DatahubRateLimits } from './rate-limits.js';
+
+const WalletId = z.string().refine((v) => StrKey.isValidContract(v), 'must be a C-address');
+
+const QuoteBody = z.object({
+  wallet: WalletId,
+  kind: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
+  bytes: z.number().int().min(0).max(65_536),
+});
+
+const RecordBody = z.object({
+  ttnDeviceId: z.string().min(1).max(64),
+  counter: z.number().int().min(0).max(65_535),
+  lat: z.number().min(-90).max(90).nullable().optional(),
+  lon: z.number().min(-180).max(180).nullable().optional(),
+  fix: z.boolean(),
+  receivedAt: z.iso.datetime({ offset: true }),
+});
+
+const RelayBody = z
+  .object({
+    authEntry: z.string().min(1).max(MAX_ENTRY_BASE64),
+    invoiceId: z.uuid().optional(),
+    record: RecordBody.optional(),
+  })
+  // A paid invoice buys storage of a record, so the record comes with it.
+  .refine((b) => !b.invoiceId || b.record, { path: ['record'], message: 'required with invoiceId' });
+
+const DataQuery = z.object({
+  wallet: WalletId,
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+});
+
+function tooMany(): HttpException {
+  return new HttpException({ error: 'rate_limited' }, HttpStatus.TOO_MANY_REQUESTS);
+}
+
+/**
+ * Gateway ↔ service API (`docs/protocol/gateway-api.md`). Machine-to-machine JSON: no cookies or
+ * sessions are read here, so a cross-site request carries no ambient authority and the CSRF
+ * header is not required (`@SkipCsrf`). A relay is authenticated by the device's signature inside
+ * the auth entry (checked on-chain); a quote only creates a short-lived open invoice.
+ */
+@Controller('v1')
+@SkipCsrf()
+export class DatahubController {
+  constructor(
+    private readonly datahub: DatahubService,
+    private readonly limits: DatahubRateLimits,
+  ) {}
+
+  @Post('data/quote')
+  @HttpCode(200)
+  quote(@Body({ schema: QuoteBody }) body: z.infer<typeof QuoteBody>, @Req() req: Request) {
+    if (!this.limits.quote.consume(ipKey(req.ip))) throw tooMany();
+    return this.datahub.quote(body);
+  }
+
+  @Post('relay')
+  async relay(
+    @Body({ schema: RelayBody }) body: z.infer<typeof RelayBody>,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (!this.limits.relay.consume(ipKey(req.ip))) throw tooMany();
+    const out = await this.datahub.relay(body);
+    res.status(out.status);
+    return out.body;
+  }
+
+  /** Paid records, newest first. Public in the demo; lat/lon rounded to 2 decimals. */
+  @Get('data')
+  records(@Query({ schema: DataQuery }) q: z.infer<typeof DataQuery>, @Req() req: Request) {
+    if (!this.limits.data.consume(ipKey(req.ip))) throw tooMany();
+    return this.datahub.records(q.wallet, q.limit);
+  }
+}

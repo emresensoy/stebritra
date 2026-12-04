@@ -43,6 +43,7 @@ model User {
   evidence       Evidence[]
   disputesOpened Dispute[]  @relation("openedBy")
   disputesJudged Dispute[]  @relation("arbiter")
+  devices        Device[]
 }
 
 model Session {
@@ -392,6 +393,88 @@ model Payout {
   updatedAt      DateTime     @updatedAt
 
   @@index([sellerId, createdAt])
+}
+
+// ───────────────────────────── devices / data hub (D-022) ─────────────────────────────
+
+/// A machine with a device wallet (`contracts/device-wallet`). Only registered wallets may use
+/// the relay (`docs/protocol/gateway-api.md`).
+model Device {
+  id          String   @id @default(uuid()) @db.Uuid
+  /// The device wallet contract (C-address).
+  walletId    String   @unique
+  ttnDeviceId String
+  /// Hex of the wallet's `key()` at registration: SEC1 uncompressed P-256 (65 bytes) or Ed25519 (32 bytes).
+  publicKey   String
+  /// Null for the demo seed device.
+  ownerUserId String?  @db.Uuid
+  owner       User?    @relation(fields: [ownerUserId], references: [id])
+  name        String
+  createdAt   DateTime @default(now())
+
+  invoices Invoice[]
+  records  DataRecord[]
+
+  @@index([ownerUserId])
+}
+
+enum InvoiceStatus {
+  open
+  /// A transaction was sent but not confirmed in time; `txHash` may still land until `txExpiresAt`.
+  pending
+  paid
+  expired
+}
+
+/// A price quote the device pays through the relay (open → paid | expired | pending; see invoice-state.ts).
+model Invoice {
+  id          String        @id @default(uuid()) @db.Uuid
+  walletId    String
+  device      Device        @relation(fields: [walletId], references: [walletId])
+  /// Recipient G-address (data service account).
+  payTo       String
+  /// Token contract (testnet USDC SAC).
+  token       String
+  /// Token base units (7 decimals).
+  amount      BigInt
+  kind        String
+  status      InvoiceStatus @default(open)
+  expiresAt   DateTime
+  /// The paying transaction (pending or paid).
+  txHash      String?       @unique
+  /// Upper time bound of the pending transaction: after it, an unknown transaction can no longer land.
+  txExpiresAt   DateTime?
+  /// SHA-256 (hex) of the auth entry XDR of the sent transaction; a retry must resend this entry.
+  entryHash     String?
+  /// The record sent with the pending transaction; stored as the DataRecord when it lands.
+  pendingRecord Json?
+  createdAt     DateTime      @default(now())
+  paidAt        DateTime?
+
+  record DataRecord?
+
+  @@index([walletId, createdAt])
+  @@index([status])
+}
+
+/// A sensor record whose storage the device paid for (one per paid invoice).
+model DataRecord {
+  id          String   @id @default(uuid()) @db.Uuid
+  walletId    String
+  device      Device   @relation(fields: [walletId], references: [walletId])
+  ttnDeviceId String
+  counter     Int
+  lat         Float?
+  lon         Float?
+  fix         Boolean
+  /// When the gateway received the uplink (as reported by the gateway).
+  receivedAt  DateTime
+  invoiceId   String   @unique @db.Uuid
+  invoice     Invoice  @relation(fields: [invoiceId], references: [id])
+  txHash      String
+  createdAt   DateTime @default(now())
+
+  @@index([walletId, createdAt])
 }
 
 // ───────────────────────────── audit / notifications ─────────────────────────────
