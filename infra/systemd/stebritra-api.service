@@ -1,0 +1,41 @@
+[Unit]
+Description=Stebritra API (127.0.0.1:3111)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stebritra
+Group=stebritra
+WorkingDirectory=/home/stebritra/apps/api
+EnvironmentFile=/home/stebritra/infra/systemd/stebritra.env
+EnvironmentFile=/root/secrets/stebritra/db.env
+EnvironmentFile=/root/secrets/stebritra/google.env
+# The KEK stays root-only on disk; systemd hands the service a private copy (owned by the
+# service user, mode 0400) under $CREDENTIALS_DIRECTORY.
+LoadCredential=wallet-kek:/root/secrets/stebritra/wallet-kek
+Environment=WALLET_KEK_FILE=%d/wallet-kek
+ExecStart=/opt/node-24/bin/node dist/main.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
