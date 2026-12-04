@@ -252,7 +252,7 @@ export class Gateway {
     }
     const t0 = this.#now();
     const r = await this.#d.service.relay(req);
-    this.#d.log.info({ counter, status: r.status, ok: r.ok, result: r.result, reason: r.ok ? undefined : r.reason, txHash: r.txHash, relayMs: this.#now() - t0 }, "relay answered");
+    this.#d.log.info({ counter, status: r.status, ok: r.ok, result: r.result, reason: r.ok ? undefined : r.reason, detail: r.ok ? undefined : r.detail, txHash: r.txHash, relayMs: this.#now() - t0 }, "relay answered");
     return r.ok
       ? this.#outcome(type, counter, Result.Paid, amountMilli, "paid", r.txHash)
       : this.#outcome(type, counter, r.result, amountMilli, r.reason, r.txHash);
