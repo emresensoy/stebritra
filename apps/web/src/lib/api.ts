@@ -19,7 +19,6 @@ export interface PublicUser {
   email: string;
   displayName: string;
   role: string;
-  wallet: { publicKey: string } | null;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {

@@ -2,8 +2,9 @@
 
 > **History.** This document describes the escrow marketplace, which is paused; its code and tables
 > were removed on 2026-12-04 (D-019, D-021). The current product is the device wallet: see the root
-> `README.md`, `docs/protocol/` and the decision log. Identity, audit, notifications and the platform
-> wallet module described here still exist.
+> `README.md`, `docs/protocol/` and the decision log. Identity, audit and notifications described here
+> still exist. The custodial per-user wallet (`wallet` module, `Wallet` table, KEK) was removed on
+> 2026-12-04 (owner decision after D-023).
 
 Phase 3 deliverable. Scope: hackathon MVP on **Stellar testnet** (building period 2026-12-08 → 2026-12-20).
 

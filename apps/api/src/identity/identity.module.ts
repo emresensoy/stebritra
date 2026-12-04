@@ -1,7 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ENV, type Env } from '../config.js';
 import { NotificationsModule } from '../notifications/notifications.module.js';
-import { WalletModule } from '../wallet/wallet.module.js';
 import { AuthController } from './auth.controller.js';
 import { SessionGuard } from './auth.guard.js';
 import { AuthRateLimits, AuthService } from './auth.service.js';
@@ -15,7 +14,7 @@ import { UsersService } from './users.service.js';
  * this module to use `@Authenticated()` / `@CurrentUser()`.
  */
 @Module({
-  imports: [NotificationsModule, WalletModule],
+  imports: [NotificationsModule],
   controllers: [AuthController],
   providers: [
     AuthService,

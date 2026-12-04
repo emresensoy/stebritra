@@ -70,7 +70,7 @@ describe("apiPost", () => {
 
 describe("apiGet", () => {
   it("sends no CSRF header and no body", async () => {
-    const user = { id: "u1", email: "a@b.co", displayName: "A", role: "user", wallet: null };
+    const user = { id: "u1", email: "a@b.co", displayName: "A", role: "user" };
     const fetchImpl = mockFetch(jsonResponse(200, { user }));
     const res = await apiGet("/auth/me", fetchImpl);
 

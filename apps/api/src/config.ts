@@ -54,10 +54,6 @@ const Env = z
     GOOGLE_CLIENT_SECRET: optionalString,
     GOOGLE_REDIRECT_URL: z.preprocess((v) => (v === '' ? undefined : v), z.url({ protocol: /^https?$/ }).optional()),
 
-    // ── wallet ──
-    WALLET_KEK_FILE: z.string().min(1).default('/root/secrets/stebritra/wallet-kek'),
-    WALLET_KEK_VERSION: z.coerce.number().int().min(1).default(1),
-
     // ── notifications (worker) ──
     SMTP_HOST: optionalString,
     SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),

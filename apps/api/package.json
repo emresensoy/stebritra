@@ -24,7 +24,6 @@
     "db:migrate": "prisma migrate dev",
     "db:deploy": "prisma migrate deploy",
     "start:worker": "node dist/worker.js",
-    "kek:init": "nest build && node dist/cli/kek-init.js",
     "device:register": "nest build && node dist/cli/device-register.js"
   },
   "dependencies": {

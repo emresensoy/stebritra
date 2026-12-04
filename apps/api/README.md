@@ -15,27 +15,7 @@ pnpm test && pnpm test:e2e
 
 E2E tests need a separate database whose name contains `_test` (they truncate tables), e.g.
 `DATABASE_URL=…/stebritra_test_identity pnpm test:e2e` after `pnpm db:deploy` against it. They
-use a throwaway KEK, never the real one, and a stub mail transport.
-
-## Wallet KEK (one-time setup)
-
-The API refuses to start unless the wallet key-encryption key exists. It is never created
-implicitly. Create it once per environment:
-
-```sh
-pnpm --filter @stebritra/api kek:init   # WALLET_KEK_FILE or /root/secrets/stebritra/wallet-kek
-```
-
-`kek:init` writes 32 random bytes with mode 0600 and refuses if the file already exists. At boot
-the API also refuses a KEK that is group/other readable, not owned by its user, or not 32 bytes,
-and checks it against `KekCheck` (HMAC-SHA256(KEK, "stebritra-kek-check-v<version>")): the first
-boot for a key version records the value, every later boot must match it, so a wrong or replaced
-KEK file stops the API before any wallet is created. Back the KEK up offline: without it, no user
-wallet can ever be decrypted.
-
-**Deployment:** run `api` and `worker` as separate containers and mount the KEK file only into
-`api`. The worker does not import the wallet module and must not be able to read the KEK (jobs
-never sign with user keys, architecture §6.4).
+use a stub mail transport.
 
 ## HTTP and proxy
 
@@ -64,7 +44,7 @@ SameSite=Lax, Path=/); `stebritra_session` when `COOKIE_SECURE=false` (local htt
 | `POST /auth/email/verify` | `{ token, next? }` | 200 `{ user, redirect }` and sets the session cookie; consumes this link and invalidates the email's other open links. 400 `invalid_or_expired`. |
 | `GET /auth/google/start?next=` | | 302 to Google (PKCE, state, nonce). 404 when Google is not configured. |
 | `GET /auth/google/callback` | | 302 to `next`, or to `/signin?error=google` / `/signin?error=google_link`. |
-| `GET /auth/me` | | 200 `{ user: { id, email, displayName, role, wallet: { publicKey } } }`, 401 without a session. |
+| `GET /auth/me` | | 200 `{ user: { id, email, displayName, role } }`, 401 without a session. |
 | `POST /auth/logout` | | 204, revokes this session (also without one). |
 | `POST /auth/logout-all` | | 200 `{ revoked: n }`, revokes all of the user's sessions. 401 without a session. |
 

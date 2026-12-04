@@ -7,7 +7,6 @@ describe('loadEnv', () => {
     const env = loadEnv({ ...base, NODE_ENV: 'development' });
     expect(env.APP_BASE_URL).toBe('http://localhost:3110');
     expect(env.COOKIE_SECURE).toBe(true);
-    expect(env.WALLET_KEK_FILE).toBe('/root/secrets/stebritra/wallet-kek');
     expect(env.GOOGLE_CLIENT_ID).toBeUndefined();
   });
   it('listens on loopback and trusts only loopback proxies by default', () => {

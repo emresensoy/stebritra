@@ -170,8 +170,8 @@ export class AuthController {
 
   @Get('me')
   @Authenticated()
-  async me(@CurrentUser() user: User) {
-    return { user: await this.auth.describe(user) };
+  me(@CurrentUser() user: User) {
+    return { user: this.auth.describe(user) };
   }
 
   /** Revokes the current session. 204 even without a session, so logout is idempotent. */
