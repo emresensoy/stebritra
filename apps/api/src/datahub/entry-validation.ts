@@ -170,23 +170,31 @@ export function verifyEntrySignature(
     cred.type === 'sorobanCredentialsAddress' ? cred.address : cred.type === 'sorobanCredentialsAddressV2' ? cred.addressV2 : null;
   if (!creds || creds.signature.type !== 'scvBytes') fail('bad_signature');
   const sig = Buffer.from(creds.signature.bytes.value);
-  if (sig.length !== 64) fail('bad_signature');
+  const preimage = Buffer.from(buildAuthorizationEntryPreimage(v.entry, v.expirationLedger, networkPassphrase).toXDR());
+  if (!verifyDeviceSignature(publicKeyHex, preimage, sig)) fail('bad_signature');
+}
+
+/**
+ * The device's signature over the digest sha256(`preimage`), checked against the registered
+ * device key the way the wallet's `__check_auth` checks it: P-256 is ECDSA over that 32-byte
+ * digest, raw r‖s, low-S only (Soroban rejects high-S); Ed25519 signs the 32-byte digest itself.
+ * False for a malformed key or signature.
+ */
+export function verifyDeviceSignature(publicKeyHex: string, preimage: Uint8Array, sig: Uint8Array): boolean {
+  if (sig.length !== 64) return false;
   let device: ReturnType<typeof deviceKeyObject>;
   try {
     device = deviceKeyObject(publicKeyHex);
   } catch {
-    fail('bad_signature');
+    return false;
   }
-  const preimage = Buffer.from(buildAuthorizationEntryPreimage(v.entry, v.expirationLedger, networkPassphrase).toXDR());
-  let ok: boolean;
+  const signature = Buffer.from(sig);
   if (device.kind === 'P256') {
-    const r = BigInt('0x' + sig.subarray(0, 32).toString('hex'));
-    const s = BigInt('0x' + sig.subarray(32).toString('hex'));
-    if (r === 0n || s === 0n || r >= P256_N || s > P256_N / 2n) fail('bad_signature');
-    // ECDSA-SHA256 over the preimage = ECDSA over the payload digest that `secp256r1_verify` checks.
-    ok = verify('sha256', preimage, { key: device.key, dsaEncoding: 'ieee-p1363' }, sig);
-  } else {
-    ok = verify(null, createHash('sha256').update(preimage).digest(), device.key, sig);
+    const r = BigInt('0x' + signature.subarray(0, 32).toString('hex'));
+    const s = BigInt('0x' + signature.subarray(32).toString('hex'));
+    if (r === 0n || s === 0n || r >= P256_N || s > P256_N / 2n) return false;
+    // ECDSA-SHA256 over the preimage = ECDSA over its digest (what `secp256r1_verify` checks).
+    return verify('sha256', preimage, { key: device.key, dsaEncoding: 'ieee-p1363' }, signature);
   }
-  if (!ok) fail('bad_signature');
+  return verify(null, createHash('sha256').update(preimage).digest(), device.key, signature);
 }

@@ -203,6 +203,19 @@ export class RelayerService {
    * run, else the simulation error (which carries `Error(Contract, #N)`).
    */
   async preflight(wallet: string, to: string, amount: bigint): Promise<string | null> {
+    try {
+      return await this.preflightOrThrow(wallet, to, amount);
+    } catch (e) {
+      this.log.warn(`preflight not available: ${message(e)}`);
+      return null;
+    }
+  }
+
+  /**
+   * Like `preflight`, but an RPC failure throws NetworkError instead of counting as a pass: null
+   * only if `preflight(to, amount)` passes now, else its simulation error.
+   */
+  async preflightOrThrow(wallet: string, to: string, amount: bigint): Promise<string | null> {
     const source = this.keypair?.publicKey() ?? Keypair.random().publicKey();
     try {
       await simulateRead(this.rpcServer, this.passphrase, source, wallet, 'preflight', [
@@ -212,8 +225,7 @@ export class RelayerService {
       return null;
     } catch (e) {
       if (e instanceof SimulationFailedError) return e.simError;
-      this.log.warn(`preflight not available: ${message(e)}`);
-      return null;
+      throw new NetworkError(`preflight simulation: ${message(e)}`);
     }
   }
 
