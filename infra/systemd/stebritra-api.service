@@ -11,6 +11,7 @@ WorkingDirectory=/home/stebritra/apps/api
 EnvironmentFile=/home/stebritra/infra/systemd/stebritra.env
 EnvironmentFile=/root/secrets/stebritra/db.env
 EnvironmentFile=/root/secrets/stebritra/google.env
+EnvironmentFile=/root/secrets/stebritra/stellar.env
 # The KEK stays root-only on disk; systemd hands the service a private copy (owned by the
 # service user, mode 0400) under $CREDENTIALS_DIRECTORY.
 LoadCredential=wallet-kek:/root/secrets/stebritra/wallet-kek

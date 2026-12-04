@@ -22,7 +22,7 @@
 - All three run as the system user `stebritra` (no shell, no home) with systemd hardening
   (`ProtectSystem=strict`, `ProtectHome=read-only`, no capabilities).
 - Non-secret settings: `infra/systemd/stebritra.env`. Secrets: `EnvironmentFile=` from
-  `/root/secrets/stebritra/` (`db.env` for all; `google.env` for the API; `smtp.env` for the worker).
+  `/root/secrets/stebritra/` (`db.env` for all; `google.env` and `stellar.env` for the API; `smtp.env` for the worker).
 - Wallet KEK: `LoadCredential=wallet-kek:/root/secrets/stebritra/wallet-kek`. The file on disk stays
   root-only; the API reads its per-service copy at `$CREDENTIALS_DIRECTORY/wallet-kek`. The worker
   never loads the KEK.
