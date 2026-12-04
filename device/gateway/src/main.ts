@@ -74,6 +74,7 @@ async function main(): Promise<void> {
       pressDeadlineMs: cfg.PRESS_DEADLINE_MS,
       acceptSimulated: cfg.ACCEPT_SIMULATED,
       dryRun: cfg.dryRun,
+      fleet: cfg.fleet,
     },
     chain,
     signer,
@@ -85,7 +86,7 @@ async function main(): Promise<void> {
     gateway.handle(up).catch((err) => log.error({ err: err instanceof Error ? err.message : String(err) }, "uplink handling failed"));
   });
   log.info(
-    { wallet: cfg.WALLET_ID, token: cfg.USDC_SAC, signer: signer.kind, device: cfg.TTN_DEVICE_ID, app: cfg.ttnAppFull, service: cfg.SERVICE_URL, dryRun: cfg.dryRun },
+    { wallet: cfg.WALLET_ID, token: cfg.USDC_SAC, signer: signer.kind, device: cfg.TTN_DEVICE_ID, app: cfg.ttnAppFull, service: cfg.SERVICE_URL, dryRun: cfg.dryRun, fleet: cfg.fleet ?? "off" },
     "gateway started",
   );
 
