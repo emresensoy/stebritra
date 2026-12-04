@@ -7,6 +7,7 @@
 | Routing | `/api/*` → `127.0.0.1:3111` with `/api` stripped; everything else → `127.0.0.1:3110` |
 | Client IP | `X-Forwarded-For $remote_addr` (set, not appended); API `TRUST_PROXY` = loopback |
 | Upload limit | `client_max_body_size 12m` |
+| RPC relay | `location = /rpc/testnet` → `https://soroban-testnet.stellar.org/` (POST only, `limit_req` zone `stebritra_rpc` 5 r/s burst 20 in `/etc/nginx/conf.d/stebritra.conf`, upstream TLS verified). Added 2026-12-04 for gateways on networks with a slow route to Cloudflare (the gateway's `STELLAR_RPC_URL`). Testnet only. |
 | Access log | off for `location ~ ^/auth/verify/?$` (the emailed link carries its token in the query string) |
 | TLS | Let's Encrypt via `certbot --nginx`, HTTP → HTTPS redirect, expires Mar  4 09:10:59 2027 GMT, renewed by the certbot timer |
 
