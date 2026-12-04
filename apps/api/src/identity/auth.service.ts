@@ -5,7 +5,6 @@ import { ENV, type Env } from '../config.js';
 import { parseCookies } from '../common/cookies.js';
 import { RateLimiter } from '../common/rate-limiter.js';
 import type { User } from '../generated/prisma/client.js';
-import { WalletService } from '../wallet/wallet.service.js';
 import { clearCookieOptions, cookieOptions, sessionCookieName } from './cookies.js';
 import { SessionsService } from './sessions.service.js';
 
@@ -27,25 +26,22 @@ export interface PublicUser {
   email: string;
   displayName: string;
   role: string;
-  wallet: { publicKey: string } | null;
 }
 
 @Injectable()
 export class AuthService {
   constructor(
     private readonly sessions: SessionsService,
-    private readonly wallets: WalletService,
     private readonly audit: AuditService,
     @Inject(ENV) private readonly env: Env,
   ) {}
 
   /**
-   * Finishes any sign-in: refuses disabled users, makes sure the wallet exists (created at first
-   * sign-in, ADR-0003), replaces any session the browser already had, sets the cookie, audits.
+   * Finishes any sign-in: refuses disabled users, replaces any session the browser already had,
+   * sets the cookie, audits.
    */
   async completeSignIn(user: User, method: SignInMethod, newUser: boolean, req: Request, res: Response) {
     if (user.disabledAt) throw new ForbiddenException({ error: 'account_disabled' });
-    const wallet = await this.wallets.ensureWallet(user.id);
 
     const name = sessionCookieName(this.env.COOKIE_SECURE);
     await this.sessions.revoke(parseCookies(req.headers.cookie)[name]);
@@ -60,7 +56,7 @@ export class AuthService {
       entityId: user.id,
       data: { method, newUser, ip: req.ip ?? null },
     });
-    return this.toPublic(user, wallet.publicKey);
+    return this.toPublic(user);
   }
 
   async signOut(req: Request, res: Response): Promise<void> {
@@ -87,17 +83,16 @@ export class AuthService {
     return count;
   }
 
-  async describe(user: User): Promise<PublicUser> {
-    return this.toPublic(user, await this.wallets.getPublicKey(user.id));
+  describe(user: User): PublicUser {
+    return this.toPublic(user);
   }
 
-  private toPublic(user: User, publicKey: string | null): PublicUser {
+  private toPublic(user: User): PublicUser {
     return {
       id: user.id,
       email: user.email,
       displayName: user.displayName,
       role: user.role,
-      wallet: publicKey ? { publicKey } : null,
     };
   }
 }

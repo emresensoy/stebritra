@@ -1,11 +1,6 @@
-import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { Controller, Get, INestApplication, Module } from '@nestjs/common';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
-import { Keypair } from '@stellar/stellar-sdk';
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
 import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
@@ -20,11 +15,8 @@ import { GOOGLE_OIDC_DEPS, pkceChallenge } from '../src/identity/google-oidc.js'
 import { IdentityModule } from '../src/identity/identity.module.js';
 import { OutboxSender } from '../src/notifications/outbox-sender.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
-import { WalletVault } from '../src/wallet/wallet-vault.js';
-import { WALLET_VAULT, WalletService } from '../src/wallet/wallet.service.js';
 
 // Runs against a dedicated test database (checked in setup-e2e.ts); it truncates identity tables.
-// The KEK is a throwaway file created by setup-e2e.ts.
 
 const APP = 'https://app.test';
 const CSRF = { 'x-stebritra-csrf': '1' };
@@ -90,7 +82,7 @@ function cookieValue(res: request.Response, name: string): string | undefined {
   return c ? decodeURIComponent(c.split(';')[0]!.slice(name.length + 1)) : undefined;
 }
 
-describe('identity, wallet, notifications (e2e)', () => {
+describe('identity, notifications (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
   let http: ReturnType<typeof request>;
@@ -109,35 +101,11 @@ describe('identity, wallet, notifications (e2e)', () => {
     app = await makeApp(testEnv());
     prisma = app.get(PrismaService);
     await prisma.$executeRawUnsafe(
-      'TRUNCATE "AuditLog", "EmailOutbox", "MagicLinkToken", "Session", "Wallet", "User" RESTART IDENTITY CASCADE',
+      'TRUNCATE "AuditLog", "EmailOutbox", "MagicLinkToken", "Session", "User" RESTART IDENTITY CASCADE',
     );
     http = request(app.getHttpServer());
   });
   afterAll(async () => app.close());
-
-  describe('KEK at boot', () => {
-    let dir: string;
-    beforeAll(() => {
-      dir = mkdtempSync(join(tmpdir(), 'stebritra-e2e-kek2-'));
-    });
-    afterAll(() => rmSync(dir, { recursive: true, force: true }));
-
-    it('the running app recorded the key check for version 1', async () => {
-      await expect(prisma.kekCheck.findUnique({ where: { version: 1 } })).resolves.toMatchObject({ version: 1 });
-    });
-
-    it('refuses to start when the KEK file is missing, and does not create it', async () => {
-      const path = join(dir, 'missing-kek');
-      await expect(makeApp(testEnv({ WALLET_KEK_FILE: path }))).rejects.toThrow(/does not exist/);
-      await expect(import('node:fs').then((fs) => fs.existsSync(path))).resolves.toBe(false);
-    });
-
-    it('refuses to start with a different KEK than the one recorded', async () => {
-      const path = join(dir, 'other-kek');
-      writeFileSync(path, randomBytes(32), { mode: 0o600 });
-      await expect(makeApp(testEnv({ WALLET_KEK_FILE: path }))).rejects.toThrow(/wrong or replaced KEK/);
-    });
-  });
 
   describe('email magic link', () => {
     it('answers the same way for any email and stores only the token hash', async () => {
@@ -190,13 +158,12 @@ describe('identity, wallet, notifications (e2e)', () => {
       }
     });
 
-    it('verifies once: creates user + wallet, sets a hardened cookie, audits', async () => {
+    it('verifies once: creates the user, sets a hardened cookie, audits', async () => {
       const token = await latestToken('alice@example.com');
       const res = await http.post('/auth/email/verify').set(CSRF).send({ token, next: '/panel/1' }).expect(200);
       expect(res.body.redirect).toBe('/panel/1');
       expect(res.body.user).toMatchObject({ email: 'alice@example.com', displayName: 'alice', role: 'user' });
-      expect(res.body.user.wallet.publicKey).toMatch(/^G[A-Z2-7]{55}$/);
-      expect(JSON.stringify(res.body)).not.toMatch(/encryptedSecret|secret/i);
+      expect(Object.keys(res.body.user).sort()).toEqual(['displayName', 'email', 'id', 'role']);
 
       const cookie = setCookies(res).find((c) => c.startsWith(`${SESSION}=`))!;
       expect(cookie).toMatch(/; HttpOnly/);
@@ -215,20 +182,7 @@ describe('identity, wallet, notifications (e2e)', () => {
       const actions = (await prisma.auditLog.findMany({ where: { entityId: res.body.user.id }, orderBy: { id: 'asc' } })).map(
         (a) => a.action,
       );
-      expect(actions).toEqual(['user.created', 'wallet.created', 'auth.sign_in']);
-    });
-
-    it('stores the wallet secret versioned, encrypted and bound to user + public key', async () => {
-      const user = await prisma.user.findUniqueOrThrow({ where: { email: 'alice@example.com' }, include: { wallet: true } });
-      const w = user.wallet!;
-      expect(w.provider).toBe('local');
-      expect(w.keyVersion).toBe(1);
-      expect(w.encryptedSecret![0]).toBe(0x01);
-      const vault = app.get<WalletVault>(WALLET_VAULT);
-      const seed = vault.open(user.id, w.publicKey, w.encryptedSecret!, w.keyVersion!);
-      expect(Keypair.fromRawEd25519Seed(seed).publicKey()).toBe(w.publicKey);
-      expect(() => vault.open('00000000-0000-4000-8000-000000000000', w.publicKey, w.encryptedSecret!, 1)).toThrow();
-      expect(() => vault.open(user.id, Keypair.random().publicKey(), w.encryptedSecret!, 1)).toThrow();
+      expect(actions).toEqual(['user.created', 'auth.sign_in']);
     });
 
     it('lets exactly one of many concurrent verifications win', async () => {
@@ -255,7 +209,6 @@ describe('identity, wallet, notifications (e2e)', () => {
       ]);
       expect(results.map((r) => r.status).sort((x, y) => x - y)).toEqual([200, 400]);
       expect(await prisma.user.count({ where: { email } })).toBe(1);
-      expect(await prisma.wallet.count({ where: { user: { email } } })).toBe(1);
       expect(await prisma.magicLinkToken.count({ where: { email, usedAt: null } })).toBe(0);
     });
 
@@ -422,19 +375,6 @@ describe('identity, wallet, notifications (e2e)', () => {
     });
   });
 
-  describe('wallet', () => {
-    it('ensureWallet is idempotent under concurrency', async () => {
-      const user = await prisma.user.create({ data: { email: 'conc@example.com', displayName: 'conc' } });
-      const wallets = app.get(WalletService);
-      const results = await Promise.all(Array.from({ length: 8 }, () => wallets.ensureWallet(user.id)));
-      expect(new Set(results.map((r) => r.publicKey)).size).toBe(1);
-      expect(results.filter((r) => r.created)).toHaveLength(1);
-      expect(await prisma.wallet.count({ where: { userId: user.id } })).toBe(1);
-      expect(await prisma.auditLog.count({ where: { entityId: user.id, action: 'wallet.created' } })).toBe(1);
-      await expect(wallets.getPublicKey(user.id)).resolves.toBe(results[0]!.publicKey);
-    });
-  });
-
   describe('email outbox sender (stub transport, no real email)', () => {
     const data = () => ({ url: `${APP}/auth/verify?token=x`, expiresAt: new Date(Date.now() + 600_000).toISOString() });
 
@@ -569,9 +509,8 @@ describe('Google sign-in (e2e, mocked token endpoint and JWKS)', () => {
     expect(pkceChallenge(body.get('code_verifier')!)).toBe(s.challenge);
     expect(body.get('redirect_uri')).toBe(`${APP}/api/auth/google/callback`);
 
-    const user = await prisma.user.findUniqueOrThrow({ where: { id: existing.id }, include: { wallet: true } });
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: existing.id } });
     expect(user.googleSub).toBe('g-sub-1');
-    expect(user.wallet).not.toBeNull();
     expect(await prisma.user.count({ where: { email: 'gl@gmail.com' } })).toBe(1);
   });
 
@@ -595,13 +534,12 @@ describe('Google sign-in (e2e, mocked token endpoint and JWKS)', () => {
     expect((await prisma.user.findUniqueOrThrow({ where: { email: 'plain@example.com' } })).googleSub).toBeNull();
   });
 
-  it('finds the user by sub next time, and creates new users (any domain) with a wallet', async () => {
+  it('finds the user by sub next time, and creates new users (any domain)', async () => {
     await callback({ sub: 'g-sub-1', email: 'gl@gmail.com' }).then((r) => expect(r.headers.location).toBe(`${APP}/panel`));
     const res = await callback({ sub: 'g-sub-new', email: 'NewG@example.com' });
     expect(res.headers.location).toBe(`${APP}/panel`);
-    const u = await prisma.user.findUniqueOrThrow({ where: { email: 'newg@example.com' }, include: { wallet: true } });
+    const u = await prisma.user.findUniqueOrThrow({ where: { email: 'newg@example.com' } });
     expect(u).toMatchObject({ googleSub: 'g-sub-new', displayName: 'newg' });
-    expect(u.wallet?.publicKey).toMatch(/^G/);
   });
 
   it.each([
