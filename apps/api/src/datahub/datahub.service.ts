@@ -5,7 +5,8 @@ import { ENV, type Env } from '../config.js';
 import { DevicesService } from '../devices/devices.service.js';
 import { Prisma, type Invoice } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { checkExpiration, InvalidEntryError, parseAuthEntry, type ValidEntry } from './entry-validation.js';
+import { networkPassphrase } from '../stellar/soroban.js';
+import { checkExpiration, InvalidEntryError, parseAuthEntry, verifyEntrySignature, type ValidEntry } from './entry-validation.js';
 import { checkInvoiceForPayment, INVOICE_TTL_MS, resolvePending, SETTLEABLE, type InvoiceCheck } from './invoice-state.js';
 import { DatahubRateLimits } from './rate-limits.js';
 import { RelayAttemptsService } from './relay-attempts.js';
@@ -123,6 +124,8 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
     if (input.record && input.record.ttnDeviceId !== device.ttnDeviceId) {
       throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: 'record.ttnDeviceId is not this wallet’s device' });
     }
+    // Forged entries end here: no simulation, no per-wallet quota used, nothing recorded.
+    this.parse(() => verifyEntrySignature(p, device.publicKey, networkPassphrase(this.env)));
     if (!this.limits.relayWallet.consume(`wallet:${p.wallet}`)) throw httpError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited');
 
     if (input.invoiceId) {

@@ -15,7 +15,7 @@ import { OwnerService, OwnerSettings } from '../src/owner/owner.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { STELLAR_RPC } from '../src/stellar/soroban.js';
 import { infoScVal, instanceEntryData, ledgerEntries } from './owner-fixtures.js';
-import { calledFunction, makeEntry, randomContractId, simError, USDC } from './stellar-fixtures.js';
+import { calledFunction, makeEntry, newP256Key, randomContractId, simError, USDC } from './stellar-fixtures.js';
 
 // Owner panel routes against a dedicated test database (setup-e2e.ts) and a fake Soroban RPC.
 
@@ -27,7 +27,8 @@ const DATAHUB = Keypair.random().publicKey();
 const RELAYER = Keypair.random();
 const WALLET = randomContractId();
 const UNREGISTERED = randomContractId();
-const P256 = Buffer.concat([Buffer.from([4]), Buffer.alloc(64, 0xab)]);
+const DEVICE = newP256Key();
+const P256 = DEVICE.publicKeySec1;
 
 /** Mutable chain state the fake RPC answers from. */
 const chain = {
@@ -159,6 +160,8 @@ describe('owner panel API (e2e)', () => {
   beforeEach(() => {
     resetChain();
     vi.clearAllMocks();
+    const fresh = fakeRpc();
+    for (const k of Object.keys(fresh) as (keyof FakeRpc)[]) fake[k].mockImplementation(fresh[k].getMockImplementation() as never);
     // Each test starts with an empty wallet cache.
     app.get(OwnerSettings).cacheTtlMs = 0;
     app.get(OwnerService).invalidate(WALLET);
@@ -197,13 +200,36 @@ describe('owner panel API (e2e)', () => {
 
     it('GET /v1/owner/:address/wallets lists owned wallets and wallets offered to the address', async () => {
       const mine = await http.get(`/v1/owner/${OWNER.publicKey()}/wallets`).expect(200);
-      expect(mine.body).toMatchObject({ wallets: [{ walletId: WALLET, owner: OWNER.publicKey() }], pending: [], unavailable: 0 });
+      expect(mine.body).toMatchObject({ wallets: [{ walletId: WALLET, owner: OWNER.publicKey() }], pending: [], unavailable: 0, truncated: false });
 
       chain.pendingOwner = NEW_OWNER.publicKey();
       const offered = await http.get(`/v1/owner/${NEW_OWNER.publicKey()}/wallets`).expect(200);
       expect(offered.body).toMatchObject({ wallets: [], pending: [{ walletId: WALLET, pendingOwner: NEW_OWNER.publicKey() }] });
 
       await http.get(`/v1/owner/${WALLET}/wallets`).expect(400);
+    });
+
+    it('reports truncated when more devices are registered than it scans', async () => {
+      const settings = app.get(OwnerSettings);
+      const other = randomContractId();
+      await prisma.device.create({ data: { walletId: other, ttnDeviceId: 'second', publicKey: P256.toString('hex'), name: 'second' } });
+      settings.maxDevices = 1;
+      try {
+        const res = await http.get(`/v1/owner/${OWNER.publicKey()}/wallets`).expect(200);
+        expect(res.body).toMatchObject({ truncated: true, wallets: [{ walletId: WALLET }] });
+      } finally {
+        settings.maxDevices = 200;
+        await prisma.device.delete({ where: { walletId: other } });
+      }
+    });
+
+    it('remembers a failed read for a few seconds', async () => {
+      app.get(OwnerSettings).failedCacheTtlMs = 5_000;
+      fake.simulateTransaction.mockImplementation(async () => simError('HostError: Error(Storage, MissingValue)'));
+      await http.get(`/v1/wallets/${WALLET}`).expect(502);
+      await http.get(`/v1/wallets/${WALLET}`).expect(502);
+      expect(simulatedFns().filter((f) => f === 'info')).toHaveLength(1);
+      fake.simulateTransaction.mockImplementation(fakeRpc().simulateTransaction.getMockImplementation()!);
     });
 
     it('shows a revoked key as inactive, with the registered key type', async () => {
@@ -232,7 +258,7 @@ describe('owner panel API (e2e)', () => {
 
       // "Hacked firmware": the chain refuses, preflight says PayeeNotAllowed.
       const attacker = Keypair.random().publicKey();
-      const entry = await makeEntry({ wallet: WALLET, to: attacker, amount: 500_000_000n, expirationLedger: LATEST + 60 });
+      const entry = await makeEntry({ wallet: WALLET, to: attacker, amount: 500_000_000n, expirationLedger: LATEST + 60, p256Key: DEVICE.privateKey });
       const rej = await http.post('/v1/relay').send({ authEntry: entry }).expect(422);
       expect(rej.body).toEqual({ ok: false, result: 3, reason: 'PayeeNotAllowed' });
 
@@ -247,7 +273,7 @@ describe('owner panel API (e2e)', () => {
       // The per-hour cap keeps the table small.
       app.get(RelayAttemptsService).maxPerHour = 2;
       for (let i = 0; i < 3; i++) {
-        const e = await makeEntry({ wallet: WALLET, to: attacker, amount: 1n + BigInt(i), expirationLedger: LATEST + 60 });
+        const e = await makeEntry({ wallet: WALLET, to: attacker, amount: 1n + BigInt(i), expirationLedger: LATEST + 60, p256Key: DEVICE.privateKey });
         await http.post('/v1/relay').send({ authEntry: e }).expect(422);
       }
       await expect(prisma.relayAttempt.count({ where: { walletId: WALLET } })).resolves.toBe(2);
@@ -317,6 +343,31 @@ describe('owner panel API (e2e)', () => {
       const before = simulatedFns().filter((f) => f === 'info').length;
       await http.get(`/v1/wallets/${WALLET}`).expect(200);
       expect(simulatedFns().filter((f) => f === 'info').length).toBe(before + 1);
+    });
+
+    it('answers a DUPLICATE submission with the current state, without a second audit row', async () => {
+      const built = await build({ action: 'revoke_key' }).expect(200);
+      const tx = TransactionBuilder.fromXDR(built.body.xdr, Networks.TESTNET) as Transaction;
+      tx.sign(OWNER);
+      const hash = Buffer.from(tx.hash()).toString('hex');
+      await http.post('/v1/owner/submit').send({ signedXdr: tx.toXDR() }).expect(200);
+      fake.sendTransaction.mockResolvedValueOnce({ status: 'DUPLICATE', hash } as never);
+      const again = await http.post('/v1/owner/submit').send({ signedXdr: tx.toXDR() }).expect(200);
+      expect(again.body).toEqual({ txHash: hash, status: 'SUCCESS', ledger: LATEST + 3, duplicate: true });
+      const audits = await prisma.auditLog.findMany({ where: { action: 'owner.tx_submitted', entityId: WALLET } });
+      expect(audits.filter((a) => (a.data as { txHash?: string }).txHash === hash)).toHaveLength(1);
+    });
+
+    it('keeps its 30 s deadline when getTransaction hangs (202 PENDING)', async () => {
+      const built = await build({ action: 'revoke_key' }).expect(200);
+      const tx = TransactionBuilder.fromXDR(built.body.xdr, Networks.TESTNET) as Transaction;
+      tx.sign(OWNER);
+      fake.getTransaction.mockImplementation(() => new Promise(() => {}));
+      const t0 = Date.now();
+      const res = await http.post('/v1/owner/submit').send({ signedXdr: tx.toXDR() }).expect(202);
+      expect(res.body).toMatchObject({ status: 'PENDING' });
+      expect(Date.now() - t0).toBeLessThan(2_000); // pollTimeoutMs is 100 ms in this test
+      fake.getTransaction.mockImplementation(fakeRpc().getTransaction.getMockImplementation()!);
     });
 
     it('answers 422 for a transaction that failed on chain', async () => {
