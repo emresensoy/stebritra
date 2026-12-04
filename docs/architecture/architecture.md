@@ -25,9 +25,9 @@ Testnet only. Not audited.
 2. The gateway asks the data hub for a quote (`POST /v1/data/quote`): invoice id, payee, USDC token,
    amount, 5-minute expiry. It refuses quotes over its own maximum or for another token.
 3. The gateway calls the wallet's `preflight(payee, amount)` by simulation. If the policy would
-   refuse the payment, nothing is signed and the sensor gets the reason. The gateway then reports
-   the refusal (`POST /v1/data/declined`, signed by the device), and the service re-checks it with
-   its own preflight simulation before showing it as blocked in the owner panel.
+   refuse the payment, no payment is signed and the sensor gets the reason. After the downlink the
+   gateway reports the refusal (`POST /v1/data/declined`, signed by the device), and the service
+   re-checks it with its own preflight simulation before showing it as blocked in the owner panel.
 4. A recording simulation of `token.transfer(wallet, payee, amount)` yields the authorization entry.
    The gateway checks that it is exactly that one transfer, sets a short expiration (≈ 60 ledgers),
    and computes the SHA-256 authorization payload locally.

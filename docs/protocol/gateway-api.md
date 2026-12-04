@@ -20,7 +20,8 @@ These endpoints are machine-to-machine JSON. They do not need the `X-Stebritra-C
 Rate limits (per API process):
 - quote: 30 per minute per IP;
 - relay: 30 per minute per IP, and 30 per hour per wallet;
-- declined report: 30 per minute per IP;
+- declined report: 30 per minute per IP, and 20 per hour per wallet (below the relay's 30, so
+  declined reports can never fill the 60-per-hour `RelayAttempt` cap and hide relay refusals);
 - `GET /v1/data`: 120 per minute per IP.
 
 ## 1. Quote: `POST /v1/data/quote`
@@ -192,10 +193,11 @@ The `lat`/`lon` fields are rounded to 2 decimals.
 ## 4. Declined report: `POST /v1/data/declined`
 
 When the wallet's `preflight(payTo, amount)` refuses a quoted payment, the gateway signs nothing
-for the payment and the relay never sees it. After it has queued the downlink, the gateway reports
-the refusal so that the owner panel can show it as "blocked". The report is fire-and-forget: it
-never delays or changes the downlink. It is not sent for type 2 presses, when the quote failed or
-was refused, for a press answered by the deadline, or in dry run.
+for the payment and the relay never sees it. The gateway reports the refusal so that the owner
+panel can show it as "blocked". The report is signed after the downlink is sent and before the next
+press is handled (so it never takes the chip ahead of the next payment); the HTTP request is then
+fire-and-forget. It never changes the downlink. It is not sent for type 2 presses, when the quote
+failed or was refused, for a press answered by the deadline, or in dry run.
 
 Request:
 ```json
@@ -204,26 +206,29 @@ Request:
 `counter`: integer 0–65535 (the sensor's press counter). `signature`: 128 hex characters.
 
 Signed message: the device signs, with the same key as its payments (the chip),
-`digest = SHA-256(UTF-8 bytes of "stebritra/declined/v1:" + invoiceId)`, with `invoiceId` in
-lower case as the quote returned it. P-256: ECDSA over that digest, raw r‖s, low S. Ed25519: the
+`digest = SHA-256(UTF-8 bytes of "stebritra/declined/v1:" + invoiceId + ":" + counter)`, with
+`invoiceId` in lower case as the quote returned it and `counter` in decimal without padding
+(e.g. `stebritra/declined/v1:6f1c2a3b-4d5e-4f60-8a7b-9c0d1e2f3a4b:17`). P-256: ECDSA over that digest, raw r‖s, low S. Ed25519: the
 32-byte digest is the signed message. This cannot authorize a payment: a Soroban authorization
 payload is SHA-256 of an XDR `HashIdPreimage`, which starts with a 4-byte envelope type
 (`00 00 00 xx`), while this preimage starts with ASCII `steb`.
 
 The service checks, in this order, and stops at the first failure:
 1. the invoice exists (404 `unknown_invoice`) and its wallet is registered (404 `unknown_wallet`);
-2. the signature verifies against the registered device key, over the invoice's id (400
-   `bad_signature`);
-3. if a refusal is already stored for this invoice, it answers 200 with that result and stores
+2. the signature verifies against the registered device key, over the invoice's id and the
+   request's `counter` (400 `bad_signature`);
+3. the per-wallet limit (429 `rate_limited`; nothing simulated or stored);
+4. if a refusal is already stored for this invoice, it answers 200 with that result and stores
    nothing new (idempotent);
-4. the invoice is open and not expired (409 `invoice_expired` / `invoice_paid` /
+5. the invoice is open and not expired (409 `invoice_expired` / `invoice_paid` /
    `invoice_pending`; an expired one is marked expired);
-5. the service runs the wallet's `preflight(payTo, amount)` itself by simulation. If it passes now,
-   the answer is 409 `not_declined` and nothing is stored. If the RPC fails: 503
-   `rpc_unavailable`.
+6. the service runs the wallet's `preflight(payTo, amount)` itself by simulation. Only a wallet
+   policy refusal counts: #5 → 1 `OverPerTxLimit`, #6 → 2 `OverDailyLimit`, #4 → 3
+   `PayeeNotAllowed`, #8 → 4 `KeyRevoked`. If preflight passes now, or fails for any other reason
+   (another contract error, archived state, no result, a non-contract host error), the answer is
+   409 `not_declined` and nothing is stored. If the RPC fails: 503 `rpc_unavailable`.
 
-The refusal is mapped like a relay rejection (#5 → 1, #6 → 2, #4 → 3, #8 → 4, anything else 6) and
-stored as a `RelayAttempt` (recipient `payTo`, the invoice's amount, the counter, no `txHash`),
+The policy refusal is stored as a `RelayAttempt` (recipient `payTo`, the invoice's amount, the counter, no `txHash`),
 with the same per-wallet hourly cap and retention. The invoice is left as it is and expires as
 usual.
 
