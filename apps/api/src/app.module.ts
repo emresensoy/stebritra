@@ -1,10 +1,19 @@
-import { Module } from '@nestjs/common';
+import { Module, StandardSchemaValidationPipe } from '@nestjs/common';
+import { APP_GUARD, APP_PIPE } from '@nestjs/core';
+import { AuditModule } from './audit/audit.service.js';
+import { CsrfGuard } from './common/csrf.guard.js';
+import { ConfigModule } from './config.module.js';
 import { HealthController } from './health/health.controller.js';
+import { IdentityModule } from './identity/identity.module.js';
 import { AppLoggerModule } from './logger.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 
 @Module({
-  imports: [AppLoggerModule, PrismaModule],
+  imports: [ConfigModule, AppLoggerModule, PrismaModule, AuditModule, IdentityModule],
   controllers: [HealthController],
+  providers: [
+    { provide: APP_PIPE, useValue: new StandardSchemaValidationPipe() },
+    { provide: APP_GUARD, useClass: CsrfGuard },
+  ],
 })
 export class AppModule {}
