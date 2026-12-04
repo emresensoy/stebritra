@@ -1,0 +1,73 @@
+# LoRa payloads — Heltec HTCC-AB02S demo device (D-022)
+
+Device: TTN application `wl55-buton`, device `heltec-ab02s`, LoRaWAN 1.0.2, EU868, OTAA.
+All integers are **big-endian**. Signed values are two's complement.
+
+## Uplink, FPort 10
+
+Byte 0 is the event type.
+
+### Type 1: telemetry (short button press), 12 bytes
+
+| Bytes | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | type | u8 | `0x01` |
+| 1–2 | counter | u16 | press counter, wraps at 65535 |
+| 3–6 | latitude | i32 | degrees × 1,000,000 (0 if no fix) |
+| 7–10 | longitude | i32 | degrees × 1,000,000 (0 if no fix) |
+| 11 | flags | u8 | bit 0 = GPS fix, bits 1–7 = 0 |
+
+The gateway buys storage of this record from the data service and pays the quoted price
+(demo: 0.05 USDC).
+
+### Type 2: "hacked firmware" request (long button press, ≥ 2 s), 7 bytes
+
+| Bytes | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | type | u8 | `0x02` |
+| 1–2 | counter | u16 | press counter |
+| 3–6 | amount | u32 | requested payment in milli-USDC (50 USDC = `50000`) |
+
+Simulates compromised gateway software. The gateway asks the chip to sign a transfer of `amount` to
+an address that is not allowed (an "attacker"), and skips its own pre-check. The chain must reject it.
+
+### Type 3: poll, 3 bytes
+
+| Bytes | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | type | u8 | `0x03` |
+| 1–2 | counter | u16 | counter of the press being waited for |
+
+LoRaWAN class A only receives right after an uplink. Paying takes about 5–15 s, which is longer than
+the RX windows. So the result reaches the device on a later uplink. After a type 1 or type 2 uplink, the device sends a
+type 3 poll after **20 s**, and again every 30 s up to 3 times, until a port 11 downlink arrives.
+The gateway ignores polls; they exist to open receive windows.
+
+## Downlink, FPort 11, 11 bytes
+
+| Bytes | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | result | u8 | see below |
+| 1–2 | counter | u16 | counter of the press this answers |
+| 3–6 | amount | u32 | milli-USDC paid or attempted |
+| 7–10 | tx | 4 bytes | first 4 bytes of the Stellar transaction hash (`00000000` if none) |
+
+Result codes:
+
+| Code | Screen text (suggested) | Meaning |
+|---|---|---|
+| 0 | `PAID` | payment confirmed on-chain |
+| 1 | `REJECTED: OVER TX LIMIT` | above the per-payment limit |
+| 2 | `REJECTED: OVER DAILY LIMIT` | daily budget used up |
+| 3 | `REJECTED: PAYEE NOT ALLOWED` | recipient not on the owner's list |
+| 4 | `REJECTED: KEY REVOKED` | owner revoked this gateway |
+| 5 | `NO FUNDS` | wallet balance too low |
+| 6 | `ERROR` | network or service error; try again |
+
+Suggested screen (128×64 OLED): result text, amount as `0.050 USDC`, `tx 1a2b3c4d`, counter.
+
+## Radio notes
+
+- Use a data rate of SF7–SF9 for the demo. At SF12, one uplink takes about 1.8 s of airtime, and
+  TTN's fair use (30 s uplink airtime per device per day) allows only about 16 uplinks a day.
+- Uplinks stay unconfirmed. The port 11 downlink is the confirmation.
