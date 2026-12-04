@@ -1,0 +1,89 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import { Keypair, StrKey } from "@stellar/stellar-sdk";
+import { ServiceClient, type FetchFn } from "../src/service.ts";
+import { Result } from "../src/payload.ts";
+
+const token = StrKey.encodeContract(randomBytes(32));
+const wallet = StrKey.encodeContract(randomBytes(32));
+const payTo = Keypair.random().publicKey();
+const txHash = randomBytes(32).toString("hex");
+
+interface Seen {
+  url: string;
+  body: unknown;
+  method: string | undefined;
+}
+function fakeFetch(status: number, body: unknown, seen: Seen[] = []): FetchFn {
+  return (async (url: string | URL | Request, init?: RequestInit) => {
+    seen.push({ url: String(url), body: JSON.parse(String(init?.body)), method: init?.method });
+    return new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  }) as FetchFn;
+}
+const client = (f: FetchFn) => new ServiceClient({ baseUrl: "https://svc.test/api/", timeoutMs: 200, relayTimeoutMs: 200, fetch: f });
+
+test("quote: request shape and typed response", async () => {
+  const seen: Seen[] = [];
+  const expiresAt = new Date(Date.now() + 300_000).toISOString();
+  const r = await client(fakeFetch(200, { invoiceId: "inv-1", payTo, token, amount: "500000", expiresAt }, seen)).quote(wallet, "telemetry", 12);
+  assert.deepEqual(seen, [{ url: "https://svc.test/api/v1/data/quote", method: "POST", body: { wallet, kind: "telemetry", bytes: 12 } }]);
+  assert.ok(r.ok);
+  if (!r.ok) return;
+  assert.equal(r.quote.amount, 500_000n);
+  assert.equal(r.quote.payTo, payTo);
+  assert.equal(r.quote.expiresAt.toISOString(), expiresAt);
+});
+
+test("quote: errors", async () => {
+  assert.deepEqual(await client(fakeFetch(404, { error: "unknown_wallet" })).quote(wallet, "telemetry", 12), { ok: false, status: 404, error: "unknown_wallet" });
+  assert.deepEqual(await client(fakeFetch(429, { error: "rate_limited" })).quote(wallet, "telemetry", 12), { ok: false, status: 429, error: "rate_limited" });
+  assert.deepEqual(await client(fakeFetch(500, "oops")).quote(wallet, "telemetry", 12), { ok: false, status: 500, error: "http_500" });
+  assert.deepEqual(await client(fakeFetch(200, { invoiceId: "x", payTo: "nope", token, amount: "1", expiresAt: new Date().toISOString() })).quote(wallet, "telemetry", 12), { ok: false, status: 200, error: "bad_quote" });
+  assert.deepEqual(await client(fakeFetch(200, { invoiceId: "x", payTo, token, amount: "-1", expiresAt: new Date().toISOString() })).quote(wallet, "telemetry", 12), { ok: false, status: 200, error: "bad_quote" });
+  const refused = (async () => { throw new TypeError("fetch failed"); }) as unknown as FetchFn;
+  assert.deepEqual(await client(refused).quote(wallet, "telemetry", 12), { ok: false, status: 0, error: "network" });
+});
+
+test("quote: timeout", async () => {
+  const slow = ((_u: unknown, init?: RequestInit) =>
+    new Promise((_r, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as unknown as FetchFn;
+  assert.deepEqual(await client(slow).quote(wallet, "telemetry", 12), { ok: false, status: 0, error: "timeout" });
+});
+
+test("relay: request shape and paid result", async () => {
+  const seen: Seen[] = [];
+  const record = { ttnDeviceId: "heltec-ab02s", counter: 17, lat: 0, lon: 0, fix: false, receivedAt: "2026-12-04T00:00:00Z" };
+  const r = await client(fakeFetch(200, { ok: true, txHash: txHash.toUpperCase(), ledger: 123, result: 0 }, seen)).relay({ authEntry: "AAAA", invoiceId: "inv-1", record });
+  assert.deepEqual(seen[0], { url: "https://svc.test/api/v1/relay", method: "POST", body: { authEntry: "AAAA", invoiceId: "inv-1", record } });
+  assert.deepEqual(r, { ok: true, status: 200, result: 0, txHash, ledger: 123 });
+});
+
+test("relay: 422 rejections keep the result code", async () => {
+  for (const [result, reason] of [[1, "OverPerTxLimit"], [2, "OverDailyLimit"], [3, "PayeeNotAllowed"], [4, "KeyRevoked"], [5, "insufficient balance"], [6, "other"]] as const) {
+    const r = await client(fakeFetch(422, { ok: false, result, reason })).relay({ authEntry: "AAAA" });
+    assert.deepEqual(r, { ok: false, status: 422, result, reason, txHash: undefined });
+  }
+  // A 422 claiming success or an unknown code is treated as an error.
+  assert.equal((await client(fakeFetch(422, { ok: false, result: 0 })).relay({ authEntry: "A" })).result, Result.Error);
+  assert.equal((await client(fakeFetch(422, { ok: false, result: 9 })).relay({ authEntry: "A" })).result, Result.Error);
+});
+
+test("relay: other HTTP errors and bad bodies map to ERROR", async () => {
+  const cases: [number, unknown, string][] = [
+    [400, { error: "invalid_entry", detail: "x" }, "invalid_entry"],
+    [404, { error: "unknown_wallet" }, "unknown_wallet"],
+    [409, { error: "invoice_paid" }, "invoice_paid"],
+    [409, { error: "invoice_expired" }, "invoice_expired"],
+    [429, { error: "rate_limited" }, "rate_limited"],
+    [502, { error: "network" }, "network"],
+    [503, "<html>", "http_503"],
+    [200, { ok: true }, "bad_relay_response"],
+  ];
+  for (const [status, body, reason] of cases) {
+    const r = await client(fakeFetch(status, body)).relay({ authEntry: "A" });
+    assert.equal(r.ok, false);
+    assert.equal(r.result, Result.Error);
+    if (!r.ok) assert.equal(r.reason, reason, `${status}`);
+  }
+});

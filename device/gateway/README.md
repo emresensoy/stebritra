@@ -1,0 +1,97 @@
+# Stebritra gateway daemon
+
+Runs on the HT-M2808 LoRa gateway (decision D-022). For each button press of the Heltec demo device
+it buys storage of the record from the Stebritra data service and pays with the gateway's device
+wallet. The ATECC608A chip signs the USDC transfer authorization. The service relays it (fee sponsor).
+The result goes back to the device screen as a LoRa downlink.
+
+Protocols: [`docs/protocol/lora-payload.md`](../../docs/protocol/lora-payload.md) and
+[`docs/protocol/gateway-api.md`](../../docs/protocol/gateway-api.md) ("Gateway flow").
+
+Self-contained npm package (not part of the pnpm workspace): the device runs plain Node 24 at
+`/opt/stebritra/node/bin/node` without pnpm. TypeScript runs through Node's type stripping; `tsc` only
+typechecks.
+
+## Flow
+
+| Uplink (FPort 10) | What the gateway does |
+|---|---|
+| 1 telemetry | `POST /v1/data/quote` → checks the quote (token = `USDC_SAC`, amount ≤ `MAX_QUOTE_AMOUNT`, not expired) → wallet `preflight(payTo, amount)` by simulation (a rejection goes to the downlink, nothing is signed) → recording simulation of `transfer(wallet, payTo, amount)`; the returned auth entry must match the expected transfer exactly → chip signs → `POST /v1/relay` with the invoice and the record |
+| 2 "hacked firmware" | builds `transfer(wallet, ATTACKER_ACCOUNT, amount × 10^4)` locally, no preflight or simulation → chip signs → relay without invoice. The wallet contract rejects it. |
+| 3 poll | ignored (it only opens receive windows) |
+
+Every type 1/2 press ends with an 11-byte FPort 11 downlink on `…/down/replace`, priority HIGH,
+unconfirmed. Result codes are listed in `lora-payload.md`.
+
+Duplicates:
+- An exact TTN re-delivery (same `as:up:` correlation ID) is dropped.
+- The same (type, counter) within `DEDUP_WINDOW_SEC` (10 min) is never paid twice. The gateway sends
+  the stored answer again. The firmware counter restarts at 1 after a reboot, so the window is short.
+- Presses are handled one at a time. Chip signing is serialized as well, because the I2C bus is
+  shared with the PMIC. After a transient chip error (exit 3/4) there is one retry, after 1 s.
+
+## Files
+
+- `src/payload.ts`: LoRa codec (uplink types 1–3, 11-byte downlink, amount units).
+- `src/ttn.ts`: TTN MQTT client (subscribes only to `devices/<TTN_DEVICE_ID>/up`, backoff 2 s → 60 s).
+- `src/signer.ts`: `ChipSigner` (`stebritra-hw sign-digest`, 10 s timeout, digest/key/signature checks,
+  low-S) and `SoftwareSigner` (dev/tests).
+- `src/chain.ts`: preflight, auth entry (simulated or local), signing with `authorizeEntry`.
+- `src/service.ts`: quote/relay HTTP client.
+- `src/gateway.ts`: per-uplink flow and de-duplication. `src/main.ts`: wiring and startup checks.
+- `systemd/stebritra-gateway.service`: unit template (not installed). `gateway.env.example`: config.
+
+## Configuration (environment)
+
+| Variable | Default | |
+|---|---|---|
+| `TTN_HOST` (or `TTN_REGION_HOST`) | `eu1.cloud.thethings.network` | MQTT over TLS, port `TTN_PORT` 8883 |
+| `TTN_APP_ID` | `wl55-buton` | `@ttn` is added when there is no tenant |
+| `TTN_DEVICE_ID` | `heltec-ab02s` | |
+| `TTN_API_KEY` | required | MQTT password; never logged |
+| `SERVICE_URL` | `https://app.stebritra.com/api` | `SERVICE_TIMEOUT_MS` 10 s, `RELAY_TIMEOUT_MS` 45 s |
+| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | `NETWORK_PASSPHRASE` = testnet |
+| `WALLET_ID`, `USDC_SAC` | required | C-addresses |
+| `ATTACKER_ACCOUNT` | required | G-address that is not on the payee list (type 2) |
+| `SIM_SOURCE_ACCOUNT` | `ATTACKER_ACCOUNT` | any existing account; used only as the source of simulations |
+| `AUTH_EXPIRATION_LEDGERS` | 60 | latest ledger + N (the relay accepts ≤ 120) |
+| `MAX_QUOTE_AMOUNT` | `10000000` (1 USDC) | the gateway refuses larger quotes |
+| `SIGNER` | `chip` | `software` needs `SOFTWARE_KEY_FILE` (64 hex chars) |
+| `DEVICE_PUBLIC_KEY` | required | SEC1 hex. Every chip signature, and the wallet's `key()` at startup, must match it. |
+| `HW_BIN`, `HW_SLOT`, `HW_TIMEOUT_MS` | `/opt/stebritra/bin/stebritra-hw`, CLI default, 10000 | |
+| `DEDUP_WINDOW_SEC` | 600 | |
+| `LOG_LEVEL` | `info` | pino JSON logs |
+
+At startup the daemon reads the wallet's `key()` and stops if it is a different key. A revoked key
+(None) only causes a warning, so that the demo can show `KEY REVOKED`.
+
+## Run and test
+
+```sh
+npm ci
+npm test                 # unit tests with fakes (MQTT, RPC, service, chip CLI)
+npm run typecheck
+set -a; . ./gateway.env; set +a; npm start -- --dry-run   # signs; does not relay or publish
+npm run test:live        # testnet: throwaway wallet (stellar CLI, XLM SAC), SoftwareSigner, local relay
+```
+
+The live test needs `/root/.cargo/bin/stellar` (`STELLAR_CLI`) and a built contract
+(`stellar contract build` in `contracts/device-wallet`, or set `DEVICE_WALLET_WASM`). It creates friendbot
+accounts on every run. It never touches the chip wallet.
+
+## Deploy (HT-M2808)
+
+The dependencies are pure JavaScript (no native addons), so `node_modules` from the dev server works
+on the device.
+
+```sh
+npm ci --omit=dev
+rsync -a --delete --exclude test --exclude gateway.env ./ root@<gateway>:/opt/stebritra/gateway/
+# on the device: /etc/stebritra/gateway.env (0640 root:stebritra) from gateway.env.example,
+# TTN_API_KEY from the owner's ttn.env, DEVICE_PUBLIC_KEY = the chip key registered in the wallet
+sudo -u stebritra sh -c 'set -a; . /etc/stebritra/gateway.env; exec /opt/stebritra/gateway/bin/stebritra-gateway --dry-run'
+cp systemd/stebritra-gateway.service /etc/systemd/system/ && systemctl daemon-reload && systemctl start stebritra-gateway
+```
+
+The `stebritra` user needs the `i2c` group and the `/run/lock/stebritra-hw.lock` tmpfiles entry from
+`device-agent/systemd/stebritra-hw.tmpfiles.conf`.

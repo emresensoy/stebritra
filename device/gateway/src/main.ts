@@ -1,0 +1,87 @@
+// Gateway daemon: `node src/main.ts [--dry-run]`. Configuration comes from the environment
+// (systemd EnvironmentFile=/etc/stebritra/gateway.env); see README.md.
+import { parseArgs } from "node:util";
+import pino from "pino";
+import { Chain, ChainError } from "./chain.ts";
+import { loadConfig, type GatewayConfig } from "./config.ts";
+import { Gateway } from "./gateway.ts";
+import { ServiceClient } from "./service.ts";
+import { ChipSigner, SoftwareSigner, type Signer } from "./signer.ts";
+import { TtnClient } from "./ttn.ts";
+
+export function makeSigner(cfg: GatewayConfig): Signer {
+  if (cfg.SIGNER === "software") {
+    const signer = SoftwareSigner.fromFile(cfg.SOFTWARE_KEY_FILE!);
+    if (signer.publicKey.toString("hex") !== cfg.DEVICE_PUBLIC_KEY) throw new Error("SOFTWARE_KEY_FILE does not match DEVICE_PUBLIC_KEY");
+    return signer;
+  }
+  return new ChipSigner({ binary: cfg.HW_BIN, slot: cfg.HW_SLOT, timeoutMs: cfg.HW_TIMEOUT_MS, publicKeyHex: cfg.DEVICE_PUBLIC_KEY });
+}
+
+async function main(): Promise<void> {
+  process.umask(0o077);
+  const { values } = parseArgs({ options: { "dry-run": { type: "boolean", default: false } } });
+  const cfg = loadConfig(process.env, { dryRun: values["dry-run"] });
+  const log = pino({ level: cfg.LOG_LEVEL, base: { svc: "stebritra-gateway" } });
+  const signer = makeSigner(cfg);
+  const chain = new Chain({
+    rpcUrl: cfg.STELLAR_RPC_URL,
+    networkPassphrase: cfg.NETWORK_PASSPHRASE,
+    wallet: cfg.WALLET_ID,
+    token: cfg.USDC_SAC,
+    simSource: cfg.simSource,
+    expirationLedgers: cfg.AUTH_EXPIRATION_LEDGERS,
+  });
+
+  // The wallet must be controlled by this key. A revoked key is allowed (the demo shows KEY REVOKED).
+  try {
+    const key = await chain.walletKey();
+    if (key === null) log.warn({ wallet: cfg.WALLET_ID }, "wallet has no device key (revoked); payments will be rejected");
+    else if (key.toString("hex") !== cfg.DEVICE_PUBLIC_KEY) throw new Error("wallet key() differs from DEVICE_PUBLIC_KEY");
+  } catch (err) {
+    if (!(err instanceof ChainError)) throw err;
+    log.warn({ err: err.message }, "could not read the wallet key at startup");
+  }
+
+  const service = new ServiceClient({ baseUrl: cfg.SERVICE_URL, timeoutMs: cfg.SERVICE_TIMEOUT_MS, relayTimeoutMs: cfg.RELAY_TIMEOUT_MS });
+  const ttn = new TtnClient({ host: cfg.TTN_HOST, port: cfg.TTN_PORT, appId: cfg.ttnAppFull, deviceId: cfg.TTN_DEVICE_ID, apiKey: cfg.TTN_API_KEY }, log);
+  const gateway = new Gateway({
+    settings: {
+      ttnDeviceId: cfg.TTN_DEVICE_ID,
+      wallet: cfg.WALLET_ID,
+      token: cfg.USDC_SAC,
+      attacker: cfg.ATTACKER_ACCOUNT,
+      expirationLedgers: cfg.AUTH_EXPIRATION_LEDGERS,
+      maxQuoteAmount: BigInt(cfg.MAX_QUOTE_AMOUNT),
+      dedupWindowMs: cfg.DEDUP_WINDOW_SEC * 1000,
+      dryRun: cfg.dryRun,
+    },
+    chain,
+    signer,
+    service,
+    publish: (payload) => ttn.publishDownlink(payload),
+    log,
+  });
+  ttn.onUplink((up) => {
+    gateway.handle(up).catch((err) => log.error({ err: err instanceof Error ? err.message : String(err) }, "uplink handling failed"));
+  });
+  log.info(
+    { wallet: cfg.WALLET_ID, token: cfg.USDC_SAC, signer: signer.kind, device: cfg.TTN_DEVICE_ID, app: cfg.ttnAppFull, service: cfg.SERVICE_URL, dryRun: cfg.dryRun },
+    "gateway started",
+  );
+
+  const stop = async (signal: string) => {
+    log.info({ signal }, "shutting down");
+    await ttn.close();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void stop("SIGTERM"));
+  process.on("SIGINT", () => void stop("SIGINT"));
+}
+
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(JSON.stringify({ level: "fatal", msg: "gateway failed to start", error: err instanceof Error ? err.message : String(err) }));
+    process.exit(1);
+  });
+}

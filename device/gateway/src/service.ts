@@ -1,0 +1,130 @@
+// HTTP client for the Stebritra data service (docs/protocol/gateway-api.md).
+import { StrKey } from "@stellar/stellar-sdk";
+import { z } from "zod";
+import { isResultCode, Result, type ResultCode } from "./payload.ts";
+
+export type FetchFn = typeof fetch;
+
+export interface Quote {
+  invoiceId: string;
+  payTo: string;
+  token: string;
+  /** USDC base units (7 decimals). */
+  amount: bigint;
+  expiresAt: Date;
+}
+
+export type QuoteResult = { ok: true; quote: Quote } | { ok: false; status: number; error: string };
+
+export interface RelayRecord {
+  ttnDeviceId: string;
+  counter: number;
+  lat: number;
+  lon: number;
+  fix: boolean;
+  receivedAt: string;
+}
+
+export interface RelayRequest {
+  /** base64 XDR SorobanAuthorizationEntry, signed by the device. */
+  authEntry: string;
+  invoiceId?: string | undefined;
+  record?: RelayRecord | undefined;
+}
+
+export type RelayResult =
+  | { ok: true; status: number; result: 0; txHash: string; ledger: number }
+  | { ok: false; status: number; result: ResultCode; reason: string; txHash?: string | undefined };
+
+const QuoteBody = z.object({
+  invoiceId: z.string().min(1).max(128),
+  payTo: z.string().refine((s) => StrKey.isValidEd25519PublicKey(s) || StrKey.isValidContract(s), "payTo must be a G… or C… address"),
+  token: z.string().refine((s) => StrKey.isValidContract(s), "token must be a C… address"),
+  amount: z.string().regex(/^[0-9]{1,30}$/),
+  expiresAt: z.iso.datetime({ offset: true }),
+});
+
+const RelayOk = z.object({
+  ok: z.literal(true),
+  txHash: z.string().regex(/^[0-9a-fA-F]{64}$/),
+  ledger: z.number().int(),
+  result: z.literal(0).optional(),
+});
+const RelayRejected = z.object({
+  ok: z.literal(false),
+  result: z.number().int(),
+  reason: z.string().optional(),
+  txHash: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
+});
+const ErrorBody = z.object({ error: z.string().optional(), message: z.unknown().optional() }).loose();
+
+export interface ServiceOptions {
+  baseUrl: string;
+  timeoutMs: number;
+  relayTimeoutMs: number;
+  fetch?: FetchFn;
+}
+
+export class ServiceClient {
+  readonly #opts: ServiceOptions;
+  readonly #fetch: FetchFn;
+
+  constructor(opts: ServiceOptions) {
+    this.#opts = { ...opts, baseUrl: opts.baseUrl.replace(/\/+$/, "") };
+    this.#fetch = opts.fetch ?? fetch;
+  }
+
+  async #post(path: string, body: unknown, timeoutMs: number): Promise<{ fail: false; status: number; json: unknown } | { fail: true; error: string }> {
+    try {
+      const res = await this.#fetch(`${this.#opts.baseUrl}${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      const text = await res.text();
+      let json: unknown = undefined;
+      try {
+        json = text ? JSON.parse(text) : undefined;
+      } catch {
+        json = undefined;
+      }
+      return { fail: false, status: res.status, json };
+    } catch (err) {
+      const e = err as Error;
+      return { fail: true, error: e.name === "TimeoutError" || e.name === "AbortError" ? "timeout" : "network" };
+    }
+  }
+
+  static errorOf(json: unknown, status: number): string {
+    const p = ErrorBody.safeParse(json);
+    return p.success && p.data.error ? p.data.error : `http_${status}`;
+  }
+
+  async quote(wallet: string, kind: "telemetry", bytes: number): Promise<QuoteResult> {
+    const r = await this.#post("/v1/data/quote", { wallet, kind, bytes }, this.#opts.timeoutMs);
+    if (r.fail) return { ok: false, status: 0, error: r.error };
+    if (r.status !== 200 && r.status !== 201) return { ok: false, status: r.status, error: ServiceClient.errorOf(r.json, r.status) };
+    const p = QuoteBody.safeParse(r.json);
+    if (!p.success) return { ok: false, status: r.status, error: "bad_quote" };
+    return { ok: true, quote: { ...p.data, amount: BigInt(p.data.amount), expiresAt: new Date(p.data.expiresAt) } };
+  }
+
+  async relay(req: RelayRequest): Promise<RelayResult> {
+    const r = await this.#post("/v1/relay", req, this.#opts.relayTimeoutMs);
+    if (r.fail) return { ok: false, status: 0, result: Result.Error, reason: r.error };
+    if (r.status === 200 || r.status === 201) {
+      const p = RelayOk.safeParse(r.json);
+      if (p.success) return { ok: true, status: r.status, result: 0, txHash: p.data.txHash.toLowerCase(), ledger: p.data.ledger };
+      return { ok: false, status: r.status, result: Result.Error, reason: "bad_relay_response" };
+    }
+    if (r.status === 422) {
+      const p = RelayRejected.safeParse(r.json);
+      if (p.success && isResultCode(p.data.result) && p.data.result !== Result.Paid) {
+        return { ok: false, status: 422, result: p.data.result, reason: p.data.reason ?? "rejected", txHash: p.data.txHash?.toLowerCase() };
+      }
+      return { ok: false, status: 422, result: Result.Error, reason: "bad_relay_response" };
+    }
+    return { ok: false, status: r.status, result: Result.Error, reason: ServiceClient.errorOf(r.json, r.status) };
+  }
+}

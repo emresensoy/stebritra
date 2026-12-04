@@ -1,0 +1,41 @@
+# Stebritra LoRa gateway daemon (TTN uplinks → chip-signed payments → relay → downlinks).
+# Template: NOT installed or enabled automatically. See device/gateway/README.md "Deploy".
+#
+# Install (manual, as root, on the HT-M2808):
+#   useradd --system --home /var/lib/stebritra --shell /usr/sbin/nologin --groups i2c stebritra   # if missing
+#   install -d -m 0750 -o root -g stebritra /etc/stebritra
+#   install -m 0640 -o root -g stebritra gateway.env /etc/stebritra/gateway.env
+#   cp systemd/stebritra-gateway.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl start stebritra-gateway        # enable only after a dry run (see README)
+[Unit]
+Description=Stebritra LoRa gateway daemon
+After=network-online.target time-sync.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stebritra
+Group=stebritra
+# The ATECC608A is on /dev/i2c-1 (shared with the PMIC); stebritra-hw serializes through its lock file.
+SupplementaryGroups=i2c
+EnvironmentFile=/etc/stebritra/gateway.env
+ExecStart=/opt/stebritra/node/bin/node --disable-warning=ExperimentalWarning /opt/stebritra/gateway/src/main.ts
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/run/lock/stebritra-hw.lock
+DevicePolicy=closed
+DeviceAllow=/dev/i2c-1 rw
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target
