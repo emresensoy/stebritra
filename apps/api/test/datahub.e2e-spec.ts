@@ -11,7 +11,7 @@ import { RelayerSettings } from '../src/datahub/relayer.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { STELLAR_RPC } from '../src/stellar/soroban.js';
 import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
-import { calledFunction, invocation, makeEntry, newP256Key, randomContractId, simError, simSuccess, USDC } from './stellar-fixtures.js';
+import { calledFunction, invocation, makeEntry, newP256Key, p256Sign, randomContractId, simError, simSuccess, USDC } from './stellar-fixtures.js';
 
 // Runs against a dedicated test database (setup-e2e.ts); truncates the device/data hub tables.
 // The Soroban RPC is a fake: no network access.
@@ -55,7 +55,7 @@ async function makeApp(env: Env, fake: FakeRpc): Promise<NestExpressApplication>
 
 function resetLimits(app: NestExpressApplication) {
   const big = () => new RateLimiter(10_000, 60_000);
-  Object.assign(app.get(DatahubRateLimits), { quote: big(), relay: big(), relayWallet: big(), data: big() });
+  Object.assign(app.get(DatahubRateLimits), { quote: big(), relay: big(), relayWallet: big(), declined: big(), data: big() });
 }
 
 const baseEnv = (): Env => ({
@@ -492,6 +492,95 @@ describe('data hub: quote, relay, records (e2e)', () => {
       } finally {
         resetLimits(app);
       }
+    });
+  });
+
+  describe('POST /v1/data/declined', () => {
+    /** The device's signature over sha256("stebritra/declined/v1:" + invoiceId), as the gateway makes it. */
+    const declinedSig = (invoiceId: string, key = DEVICE.privateKey) =>
+      Buffer.from(p256Sign(key, Buffer.from(`stebritra/declined/v1:${invoiceId}`, 'utf8'))).toString('hex');
+    const report = (invoiceId: string, signature = declinedSig(invoiceId), counter = 70) =>
+      http.post('/v1/data/declined').send({ invoiceId, counter, signature });
+    /** Preflight refuses with wallet error `code`; any other simulation would pass. */
+    const preflightRefuses = (code: number) =>
+      fake.simulateTransaction.mockImplementation(async (tx) =>
+        calledFunction(tx as never) === 'preflight' ? simError(`HostError: Error(Contract, #${code})`) : simSuccess(),
+      );
+
+    it('stores a re-checked refusal once (idempotent) and shows it as blocked; the invoice stays open', async () => {
+      const q = await quote();
+      preflightRefuses(6);
+      const res = await report(q.invoiceId).expect(200);
+      expect(res.body).toEqual({ result: 2, reason: 'OverDailyLimit' });
+      expect(fake.simulateTransaction).toHaveBeenCalledTimes(1);
+      expect(calledFunction(fake.simulateTransaction.mock.calls[0]![0] as never)).toBe('preflight');
+      expect(fake.sendTransaction).not.toHaveBeenCalled();
+
+      const rows = await prisma.relayAttempt.findMany({ where: { invoiceId: q.invoiceId } });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ walletId: WALLET, to: DATAHUB, amount: 500_000n, result: 2, reason: 'OverDailyLimit', counter: 70, txHash: null });
+      await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'open' });
+
+      // A retry (even after the policy changed) answers the stored result and adds nothing.
+      fake.simulateTransaction.mockImplementation(async () => simSuccess());
+      await report(q.invoiceId).expect(200, { result: 2, reason: 'OverDailyLimit' });
+      await expect(prisma.relayAttempt.count({ where: { invoiceId: q.invoiceId } })).resolves.toBe(1);
+      expect(fake.simulateTransaction).toHaveBeenCalledTimes(1);
+
+      const activity = await http.get(`/v1/wallets/${WALLET}/activity`).query({ limit: 100 }).expect(200);
+      const item = (activity.body.items as { invoiceId: string | null }[]).find((i) => i.invoiceId === q.invoiceId);
+      expect(item).toMatchObject({ kind: 'blocked', to: DATAHUB, amount: '500000', result: 2, reason: 'OverDailyLimit', txHash: null, counter: 70 });
+    });
+
+    it('refuses a bad signature or another key with 400 bad_signature, before any simulation', async () => {
+      const q = await quote();
+      preflightRefuses(5);
+      const other = await quote();
+      for (const sig of [declinedSig(q.invoiceId, newP256Key().privateKey), declinedSig(other.invoiceId), '00'.repeat(64)]) {
+        await report(q.invoiceId, sig).expect(400, { error: 'bad_signature' });
+      }
+      expect(fake.simulateTransaction).not.toHaveBeenCalled();
+      await expect(prisma.relayAttempt.count({ where: { invoiceId: q.invoiceId } })).resolves.toBe(0);
+    });
+
+    it('refuses an expired or paid invoice with 409 and an unknown one with 404', async () => {
+      preflightRefuses(5);
+      const expired = await quote();
+      await prisma.invoice.update({ where: { id: expired.invoiceId }, data: { expiresAt: new Date(Date.now() - 1000) } });
+      await report(expired.invoiceId).expect(409, { error: 'invoice_expired' });
+      await expect(prisma.invoice.findUniqueOrThrow({ where: { id: expired.invoiceId } })).resolves.toMatchObject({ status: 'expired' });
+
+      const paid = await quote();
+      await prisma.invoice.update({ where: { id: paid.invoiceId }, data: { status: 'paid', txHash: 'cd'.repeat(32) } });
+      await report(paid.invoiceId).expect(409, { error: 'invoice_paid' });
+
+      const unknown = '00000000-0000-4000-8000-000000000000';
+      await report(unknown).expect(404, { error: 'unknown_invoice' });
+      await expect(prisma.relayAttempt.count({ where: { invoiceId: { in: [expired.invoiceId, paid.invoiceId] } } })).resolves.toBe(0);
+    });
+
+    it('409 not_declined when preflight passes now; 503 when the RPC fails; nothing stored', async () => {
+      const q = await quote();
+      fake.simulateTransaction.mockImplementation(async () => simSuccess());
+      await report(q.invoiceId).expect(409, { error: 'not_declined' });
+      fake.simulateTransaction.mockRejectedValue(new Error('ECONNREFUSED'));
+      await report(q.invoiceId).expect(503, { error: 'rpc_unavailable' });
+      await expect(prisma.relayAttempt.count({ where: { invoiceId: q.invoiceId } })).resolves.toBe(0);
+    });
+
+    it('validates the body and rate-limits per IP', async () => {
+      const q = await quote();
+      await http.post('/v1/data/declined').send({ invoiceId: 'nope', counter: 1, signature: declinedSig(q.invoiceId) }).expect(400);
+      await http.post('/v1/data/declined').send({ invoiceId: q.invoiceId, counter: 70_000, signature: declinedSig(q.invoiceId) }).expect(400);
+      await http.post('/v1/data/declined').send({ invoiceId: q.invoiceId, counter: 1, signature: 'ab'.repeat(65) }).expect(400);
+      const limits = app.get(DatahubRateLimits);
+      try {
+        Object.assign(limits, { declined: new RateLimiter(0, 60_000) });
+        await report(q.invoiceId).expect(429, { error: 'rate_limited' });
+      } finally {
+        resetLimits(app);
+      }
+      expect(fake.simulateTransaction).not.toHaveBeenCalled();
     });
   });
 

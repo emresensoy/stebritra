@@ -144,9 +144,11 @@ model DataRecord {
   @@index([walletId, createdAt])
 }
 
-/// A device payment the relay refused with 422 (wallet limits, revoked key, balance), shown as
-/// "blocked" in the owner panel. No PII. At most a fixed number of rows per wallet per hour, and a
-/// short retention (datahub/relay-attempts.ts).
+/// A refused device payment, shown as "blocked" in the owner panel: either the relay refused it
+/// with 422 (wallet limits, revoked key, balance), or the gateway's wallet preflight refused it
+/// before signing and the device reported it (`POST /v1/data/declined`, re-checked by the service;
+/// then `txHash` is null). No PII. At most a fixed number of rows per wallet per hour, and a short
+/// retention (datahub/relay-attempts.ts).
 model RelayAttempt {
   id        String   @id @default(uuid()) @db.Uuid
   walletId  String
