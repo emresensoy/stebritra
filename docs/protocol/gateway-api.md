@@ -242,7 +242,14 @@ Other errors: 400 (malformed body), 429 `rate_limited`.
 ## Gateway flow (per LoRa uplink)
 
 1. TTN MQTT `v3/wl55-buton@ttn/devices/heltec-ab02s/up`, FPort 10, decode per `lora-payload.md`.
-2. Type 1:
+2. Fleet arbitration (only when several SteBriTra gateways serve the sensor: `TTN_GATEWAY_ID` and
+   `FLEET_GATEWAY_IDS`, `device/gateway/README.md`). For a type 1 or 2 press, take the uplink's
+   `rx_metadata` entries of fleet gateways only and pick the best: highest `rssi`, then highest
+   `snr`, then the smallest gateway id. Only that gateway continues with the steps below and pays
+   from its own wallet; every other daemon does nothing for this press (no quote, no signature, no
+   downlink, no declined report). All daemons see the same uplink, so they agree without talking to
+   each other. Simulated uplinks skip this step.
+3. Type 1:
    1. `quote`;
    2. wallet `preflight(payTo, amount)` by simulation. On a failure, send the downlink with that
       reason and do not sign the payment. Then report it with `POST /v1/data/declined` (§4).
@@ -253,7 +260,7 @@ Other errors: 400 (malformed body), 429 `rate_limited`.
       `invoice_pending`, call `relay` again later with the same invoice and the **same**
       `authEntry`. The service resolves the stored transaction first. On 500 `not_recorded`, the
       payment went through; report it as paid with that `txHash`.
-3. Type 2: build `transfer(wallet → attacker, amount × 10^4)` and sign it without `preflight`. Then
+4. Type 2: build `transfer(wallet → attacker, amount × 10^4)` and sign it without `preflight`. Then
    call `relay` without an invoice. The expected answer is 422 `PayeeNotAllowed` or `OverPerTxLimit`.
    Build this entry **without a simulation**: a recording simulation fails before signing. It
    fails with a SAC balance error (#10) when the amount exceeds the wallet balance, and with #13
@@ -262,6 +269,6 @@ Other errors: 400 (malformed body), 429 `rate_limited`.
    `publicKey` = the wallet and a callback that signs with the chip. The service accepts the
    resulting `address` credentials. `apps/api/test/datahub.live.e2e-spec.ts` (`handBuiltEntry`)
    shows how.
-4. Publish the downlink on `v3/wl55-buton@ttn/devices/heltec-ab02s/down/replace` (FPort 11,
+5. Publish the downlink on `v3/wl55-buton@ttn/devices/heltec-ab02s/down/replace` (FPort 11,
    `priority: HIGH`, unconfirmed), so that only the latest answer is queued. On a type 3 poll whose
    counter already has an answer, publish that answer again (a lost downlink is not retried otherwise).

@@ -21,7 +21,8 @@ typechecks.
 | 3 poll | no payment; if that counter already has an answer, it is queued again (the poll opens a receive window) |
 
 Every type 1/2 press ends with an 11-byte FPort 11 downlink on `…/down/replace`, priority HIGH,
-unconfirmed. Result codes are listed in `lora-payload.md`.
+unconfirmed. Result codes are listed in `lora-payload.md`. In fleet mode (below) only the gateway that
+won the arbitration handles the press; the others do nothing for it.
 
 Duplicates:
 - An exact TTN re-delivery (same `as:up:` correlation ID) is dropped.
@@ -33,6 +34,8 @@ Duplicates:
 - Each press has a deadline (`PRESS_DEADLINE_MS`, 60 s). At the deadline the device gets `ERROR`.
   After that the press never signs or relays, so the queue cannot block.
 - Uplinks from TTN's simulate API (`simulated: true`) are ignored unless `ACCEPT_SIMULATED=1`.
+- In fleet mode, a press left to another gateway is remembered for the same window, so it is not
+  arbitrated again.
 - Coordinates outside ±90° / ±180° are sent to the service as "no fix".
 - `latestLedger` may not go backwards or jump more than 1000 ledgers (plus 1 per 4 s since the last
   value). Signature expirations are based on it.
@@ -49,10 +52,45 @@ Known limits:
   and the same press is not paid again within the window.
 - The duplicate memory is in RAM only, so it is lost when the daemon restarts.
 
+## Fleet mode (several gateways, one sensor)
+
+Several SteBriTra gateways (each HT-M2808 with its own chip key and its own `WALLET_ID`) can be in
+radio range of the same sensor, with every daemon subscribed to the same `TTN_DEVICE_ID`. TTN then
+delivers each uplink to all of them, with one `rx_metadata` entry per gateway that received it.
+Without fleet mode every daemon would pay for every press. With `TTN_GATEWAY_ID` and
+`FLEET_GATEWAY_IDS` set, exactly one pays: the gateway that received the press with the strongest
+signal.
+
+For each type 1/2 press, before the quote or anything else, every daemon runs the same pure function
+(`src/fleet.ts`) on the uplink's `rx_metadata`:
+- Only entries whose `gateway_id` is in `FLEET_GATEWAY_IDS` count. Entries of other gateways and of
+  Packet Broker (no `gateway_id` string) are ignored. A gateway listed twice counts with its best entry.
+- Best = highest `rssi`; on a tie the highest `snr`; on a tie the smallest gateway id. A missing rssi
+  (or snr) ranks below a present one.
+- `mine`: this gateway is the best, so it handles the press as usual. `other`: another fleet gateway
+  is better. `not_received`: this gateway is not in the metadata. If no fleet gateway received the
+  press, nobody pays.
+
+All daemons see the same message, so they reach the same decision without talking to each other. The
+decision is logged at info (`fleet arbitration`: counter, decision, winner, the fleet entries' rssi/snr).
+A press left to another gateway gets no quote, no signature, no downlink and no declined report. It is
+recorded in the duplicate memory like an answered press, so a later frame of the same press (for example
+with other signal values) is not arbitrated again. Polls need no arbitration: a daemon only re-sends
+answers it produced, so the others stay silent. TTN itself picks the gateway that transmits the downlink.
+
+Simulated uplinks (`ACCEPT_SIMULATED=1`) carry no real `rx_metadata` and bypass the arbitration: every
+fleet daemon that accepts them pays. Turn `ACCEPT_SIMULATED` on for one fleet daemon only.
+
+Limits: there is no failover. If the winner's daemon is stopped or offline, nobody handles that press
+and the device shows `NO ANSWER`. A refusal by the winner's wallet (limit, no funds, revoked key) is
+the answer; no other gateway tries.
+
 ## Files
 
 - `src/payload.ts`: LoRa codec (uplink types 1–3, 11-byte downlink, amount units).
-- `src/ttn.ts`: TTN MQTT client (subscribes only to `devices/<TTN_DEVICE_ID>/up`, backoff 2 s → 60 s).
+- `src/ttn.ts`: TTN MQTT client (subscribes only to `devices/<TTN_DEVICE_ID>/up`, backoff 2 s → 60 s)
+  and uplink parsing, `rx_metadata` included.
+- `src/fleet.ts`: fleet arbitration (which gateway pays a press).
 - `src/signer.ts`: `ChipSigner` (`stebritra-hw sign-digest`, 10 s timeout, digest/key/signature checks,
   low-S) and `SoftwareSigner` (dev/tests).
 - `src/chain.ts`: preflight, auth entry (simulated or local), signing with `authorizeEntry`.
@@ -69,6 +107,8 @@ Known limits:
 | `TTN_APP_ID` | `wl55-buton` | `@ttn` is added when there is no tenant |
 | `TTN_DEVICE_ID` | `heltec-ab02s` | |
 | `TTN_API_KEY` | required | MQTT password; never logged |
+| `TTN_GATEWAY_ID` | unset | fleet mode: this board's TTN gateway id, e.g. `emre-gateway-one` |
+| `FLEET_GATEWAY_IDS` | unset | fleet mode: comma-separated TTN gateway ids of all fleet gateways, this one included. Set both or neither (empty = unset); the daemon refuses to start if only one is set, if `TTN_GATEWAY_ID` is not in the list, or on an empty entry, a duplicate or an id that is not TTN syntax (lowercase letters, digits, single inner dashes, 3–36 chars). |
 | `SERVICE_URL` | `https://app.stebritra.com/api` | `SERVICE_TIMEOUT_MS` 10 s, `RELAY_TIMEOUT_MS` 45 s |
 | `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | `NETWORK_PASSPHRASE` = testnet; `RPC_TIMEOUT_MS` 15000 |
 | `WALLET_ID`, `USDC_SAC` | required | C-addresses |
