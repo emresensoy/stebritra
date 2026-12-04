@@ -10,7 +10,8 @@ import { DatahubRateLimits } from '../src/datahub/rate-limits.js';
 import { RelayerSettings } from '../src/datahub/relayer.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { STELLAR_RPC } from '../src/stellar/soroban.js';
-import { calledFunction, makeEntry, randomContractId, simError, simSuccess, USDC } from './stellar-fixtures.js';
+import { nativeToScVal, xdr } from '@stellar/stellar-sdk';
+import { calledFunction, invocation, makeEntry, newP256Key, randomContractId, simError, simSuccess, USDC } from './stellar-fixtures.js';
 
 // Runs against a dedicated test database (setup-e2e.ts); truncates the device/data hub tables.
 // The Soroban RPC is a fake: no network access.
@@ -21,6 +22,9 @@ const RELAYER = Keypair.random();
 const WALLET = randomContractId();
 const OTHER_WALLET = randomContractId();
 const TTN = 'heltec-ab02s';
+/** The device's software P-256 key (stands in for the ATECC608A); the relay checks its signatures. */
+const DEVICE = newP256Key();
+const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
 
 function fakeRpc() {
   return {
@@ -76,14 +80,14 @@ describe('data hub: quote, relay, records (e2e)', () => {
     return res.body as { invoiceId: string; payTo: string; token: string; amount: string; expiresAt: string };
   }
   const entryFor = (q: { payTo: string; amount: string }, extra: Partial<Parameters<typeof makeEntry>[0]> = {}) =>
-    makeEntry({ wallet: WALLET, to: q.payTo, amount: BigInt(q.amount), expirationLedger: LATEST + 60, ...extra });
+    makeEntry({ wallet: WALLET, to: q.payTo, amount: BigInt(q.amount), expirationLedger: LATEST + 60, p256Key: DEVICE.privateKey, ...extra });
 
   beforeAll(async () => {
     fake = fakeRpc();
     app = await makeApp(baseEnv(), fake);
     prisma = app.get(PrismaService);
     await prisma.$executeRawUnsafe('TRUNCATE "DataRecord", "Invoice", "Device" CASCADE');
-    await prisma.device.create({ data: { walletId: WALLET, ttnDeviceId: TTN, publicKey: '04' + 'ab'.repeat(64), name: 'HT-M2808 gateway' } });
+    await prisma.device.create({ data: { walletId: WALLET, ttnDeviceId: TTN, publicKey: DEVICE.publicKeySec1.toString('hex'), name: 'HT-M2808 gateway' } });
     http = request(app.getHttpServer());
   });
   afterAll(async () => {
@@ -136,7 +140,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
 
       // The same invoice cannot be paid twice.
       const again = await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(17) }).expect(409);
-      expect(again.body).toEqual({ error: 'invoice_paid' });
+      expect(again.body).toEqual({ error: 'invoice_paid', txHash: res.body.txHash });
       expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
     });
 
@@ -160,7 +164,11 @@ describe('data hub: quote, relay, records (e2e)', () => {
         http.post('/v1/relay').send({ authEntry: e2, invoiceId: q.invoiceId, record: record(19) }),
       ]);
       expect([a.status, b.status].sort((x, y) => x - y)).toEqual([200, 409]);
+      const [paid, refused] = a.status === 200 ? [a, b] : [b, a];
+      expect(['invoice_paid', 'invoice_pending']).toContain(refused.body.error);
+      expect(refused.body.txHash).toBe(paid.body.txHash);
       expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
+      await expect(prisma.dataRecord.count({ where: { invoiceId: q.invoiceId } })).resolves.toBe(1);
     });
 
     it('refuses an expired invoice with 409 and marks it expired', async () => {
@@ -202,10 +210,64 @@ describe('data hub: quote, relay, records (e2e)', () => {
         calledFunction(tx as never) === 'preflight' ? simError('HostError: Error(Contract, #4)') : simError('HostError: Error(Auth, InvalidAction)'),
       );
       const attacker = Keypair.random().publicKey();
-      const authEntry = await makeEntry({ wallet: WALLET, to: attacker, amount: 500_000_000n, expirationLedger: LATEST + 60 });
+      const authEntry = await makeEntry({ wallet: WALLET, to: attacker, amount: 500_000_000n, expirationLedger: LATEST + 60, p256Key: DEVICE.privateKey });
       const res = await http.post('/v1/relay').send({ authEntry }).expect(422);
       expect(res.body).toEqual({ ok: false, result: 3, reason: 'PayeeNotAllowed' });
       expect(fake.sendTransaction).not.toHaveBeenCalled();
+    });
+
+    describe('device signature (checked off-chain before any simulation)', () => {
+      /** Rebuilds an entry with new credentials signature and/or root invocation. */
+      function rebuild(b64: string, o: { signature?: (sig: Buffer) => Buffer; amount?: bigint }): string {
+        const e = xdr.SorobanAuthorizationEntry.fromXDR(b64, 'base64');
+        if (e.credentials.type !== 'sorobanCredentialsAddress') throw new Error('expected address credentials');
+        const c = e.credentials.address;
+        if (c.signature.type !== 'scvBytes') throw new Error('unsigned');
+        const sig = Buffer.from(c.signature.bytes.value);
+        const creds = new xdr.SorobanAddressCredentials({
+          address: c.address,
+          nonce: c.nonce,
+          signatureExpirationLedger: c.signatureExpirationLedger,
+          signature: xdr.ScVal.scvBytes(o.signature ? o.signature(sig) : sig),
+        });
+        let root = e.rootInvocation;
+        if (o.amount !== undefined) {
+          const f = root.function;
+          if (f.type !== 'sorobanAuthorizedFunctionTypeContractFn') throw new Error('not a call');
+          const [from, to] = f.contractFn.args;
+          root = invocation(USDC, 'transfer', [from!, to!, nativeToScVal(o.amount, { type: 'i128' })]);
+        }
+        return new xdr.SorobanAuthorizationEntry({ credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(creds), rootInvocation: root }).toXDR('base64');
+      }
+      const highS = (sig: Buffer) => {
+        const s = BigInt('0x' + sig.subarray(32).toString('hex'));
+        return Buffer.concat([sig.subarray(0, 32), Buffer.from((P256_N - s).toString(16).padStart(64, '0'), 'hex')]);
+      };
+
+      it('refuses a wrong key, a high-S signature, a tampered amount and a zero signature with 400 bad_signature', async () => {
+        const q = await quote();
+        const good = await entryFor(q);
+        const bad = [
+          await entryFor(q, { p256Key: newP256Key().privateKey }),
+          rebuild(good, { signature: highS }),
+          rebuild(good, { amount: BigInt(q.amount) - 1n }),
+          await entryFor(q, { p256Key: undefined, signature: new Uint8Array(64) }),
+          // Without an invoice too ("hacked firmware" with a forged signature).
+          await makeEntry({ wallet: WALLET, to: Keypair.random().publicKey(), amount: 500_000_000n, expirationLedger: LATEST + 60 }),
+        ];
+        const attemptsBefore = await prisma.relayAttempt.count();
+        for (const authEntry of bad.slice(0, 4)) {
+          const res = await http.post('/v1/relay').send({ authEntry, invoiceId: q.invoiceId, record: record(60) }).expect(400);
+          expect(res.body).toEqual({ error: 'invalid_entry', detail: 'bad_signature' });
+        }
+        const noInvoice = await http.post('/v1/relay').send({ authEntry: bad[4] }).expect(400);
+        expect(noInvoice.body).toEqual({ error: 'invalid_entry', detail: 'bad_signature' });
+        expect(fake.simulateTransaction).not.toHaveBeenCalled();
+        await expect(prisma.relayAttempt.count()).resolves.toBe(attemptsBefore);
+
+        // The untouched entry still pays.
+        await http.post('/v1/relay').send({ authEntry: good, invoiceId: q.invoiceId, record: record(60) }).expect(200);
+      });
     });
 
     it('answers 502 network when the RPC fails', async () => {
@@ -258,7 +320,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
         const { q, txHash, authEntry } = await pendingQuote(31);
         fake.getTransaction.mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 7 });
         // A different entry with a forged record: the invoice settles with the stored record, no 200.
-        await relayFor(q, 999, 409, { error: 'invoice_paid' });
+        await relayFor(q, 999, 409, { error: 'invoice_paid', txHash });
         const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId }, include: { record: true } });
         expect(inv).toMatchObject({ status: 'paid', txHash, pendingRecord: null });
         expect(inv.record).toMatchObject({ counter: 31, txHash });
@@ -266,6 +328,26 @@ describe('data hub: quote, relay, records (e2e)', () => {
         const res = await relayFor(q, 31, 200, undefined, authEntry);
         expect(res.body).toEqual({ ok: true, txHash, ledger: LATEST + 7, result: 0 });
         expect(fake.simulateTransaction).not.toHaveBeenCalled();
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+      });
+
+      it('concurrent settlements of a landed tx (relays and the sweep) never answer 500', async () => {
+        const { q, txHash } = await pendingQuote(33);
+        fake.getTransaction.mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 7 });
+        const svc = app.get(DatahubService);
+        const [r1, r2, r3, swept] = await Promise.all([
+          relayFor(q, 33, 409),
+          relayFor(q, 33, 409),
+          relayFor(q, 33, 409),
+          svc.sweepPending(),
+        ]);
+        for (const r of [r1, r2, r3]) expect(r.body).toEqual({ error: 'invoice_paid', txHash });
+        expect(swept.errors).toBe(0);
+        const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId }, include: { record: true } });
+        expect(inv).toMatchObject({ status: 'paid', txHash });
+        expect(inv.record).toMatchObject({ counter: 33, txHash });
+        const audits = await prisma.auditLog.findMany({ where: { action: 'datahub.relay_paid', entityId: WALLET } });
+        expect(audits.filter((x) => (x.data as { txHash?: string }).txHash === txHash)).toHaveLength(1);
         expect(fake.sendTransaction).not.toHaveBeenCalled();
       });
 

@@ -1,0 +1,63 @@
+"use client";
+
+import { TESTNET_PASSPHRASE } from "@/lib/panel";
+
+/**
+ * Freighter (browser wallet) access for the owner panel (D-023). The module is loaded on demand
+ * in the browser only. The owner's key stays in Freighter: the panel only asks for the address and
+ * for signatures of transactions the API built.
+ */
+
+export type FreighterResult<T> = { ok: true; value: T } | { ok: false; message: string };
+
+async function api() {
+  return (await import("@stellar/freighter-api")).default;
+}
+
+function failure(e: unknown, fallback: string): { ok: false; message: string } {
+  if (e && typeof e === "object" && "message" in e && typeof (e as { message: unknown }).message === "string") {
+    const m = (e as { message: string }).message;
+    if (/declin|reject|denied|cancel/i.test(m)) return { ok: false, message: "The request was declined in Freighter." };
+    return { ok: false, message: `${fallback} (${m.slice(0, 120)})` };
+  }
+  return { ok: false, message: fallback };
+}
+
+/** Asks Freighter for the address and checks that it is on the test network. */
+export async function connectFreighter(): Promise<FreighterResult<{ address: string }>> {
+  try {
+    const f = await api();
+    const c = await f.isConnected();
+    if (c.error || !c.isConnected) {
+      return { ok: false, message: "Freighter was not found. Install the Freighter browser extension and reload this page." };
+    }
+    const access = await f.requestAccess();
+    if (access.error || !access.address) return failure(access.error, "Freighter did not share an address.");
+    const net = await f.getNetworkDetails();
+    if (net.error) return failure(net.error, "Could not read the Freighter network.");
+    if (net.networkPassphrase !== TESTNET_PASSPHRASE) {
+      return {
+        ok: false,
+        message: `Freighter is on ${net.network || "another network"}. Stebritra runs on the Stellar test network: switch Freighter to TESTNET and connect again.`,
+      };
+    }
+    return { ok: true, value: { address: access.address } };
+  } catch (e) {
+    return failure(e, "Could not connect to Freighter.");
+  }
+}
+
+/** Signs a transaction envelope built by the API. */
+export async function signWithFreighter(xdr: string, address: string, networkPassphrase: string): Promise<FreighterResult<string>> {
+  try {
+    const f = await api();
+    const res = await f.signTransaction(xdr, { networkPassphrase, address });
+    if (res.error || !res.signedTxXdr) return failure(res.error, "Freighter did not sign the transaction.");
+    if (res.signerAddress && res.signerAddress !== address) {
+      return { ok: false, message: "Freighter signed with a different account. Select the connected account and try again." };
+    }
+    return { ok: true, value: res.signedTxXdr };
+  } catch (e) {
+    return failure(e, "Freighter did not sign the transaction.");
+  }
+}

@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto';
-import { Address, xdr } from '@stellar/stellar-sdk';
+import { createHash, createPublicKey, verify, type KeyObject } from 'node:crypto';
+import { Address, buildAuthorizationEntryPreimage, xdr } from '@stellar/stellar-sdk';
 
 /** Largest allowed `signatureExpirationLedger - latestLedger` (gateway-api.md: ≤ current ledger + 120). */
 export const MAX_EXPIRY_LEDGERS = 120;
@@ -62,8 +62,8 @@ function i128Arg(v: xdr.ScVal, what: string): bigint {
  * - root invocation `transfer(from = that address, to, amount > 0)` on `rules.token`;
  * - no sub-invocations;
  * - latest ledger ≤ signature expiration ≤ latest ledger + 120.
- * Registration of the wallet and the invoice are checked by the caller. The signature itself is
- * checked by the chain (`__check_auth`), not here.
+ * Registration of the wallet and the invoice are checked by the caller; the signature against the
+ * registered device key by `verifyEntrySignature` (and again by the chain's `__check_auth`).
  */
 export function validateAuthEntry(base64: string, rules: EntryRules): ValidEntry {
   const v = parseAuthEntry(base64, rules);
@@ -136,4 +136,57 @@ export function parseAuthEntry(base64: string, rules: Pick<EntryRules, 'token'>)
     hostFunction: xdr.HostFunction.hostFunctionTypeInvokeContract(call),
     entryHash: createHash('sha256').update(entry.toXDR()).digest('hex'),
   };
+}
+
+const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+
+/** Node key object of a registered device key (hex: SEC1 uncompressed P-256, or raw Ed25519). */
+function deviceKeyObject(publicKeyHex: string): { kind: 'P256' | 'Ed25519'; key: KeyObject } {
+  const raw = Buffer.from(publicKeyHex, 'hex');
+  if (raw.length === 65 && raw[0] === 0x04) {
+    const jwk = { kty: 'EC', crv: 'P-256', x: raw.subarray(1, 33).toString('base64url'), y: raw.subarray(33).toString('base64url') };
+    return { kind: 'P256', key: createPublicKey({ key: jwk, format: 'jwk' }) };
+  }
+  if (raw.length === 32) {
+    return { kind: 'Ed25519', key: createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: raw.toString('base64url') }, format: 'jwk' }) };
+  }
+  throw new Error('unsupported device key');
+}
+
+/**
+ * Checks the device's signature off-chain against the registered device key, as the wallet's
+ * `__check_auth` will on chain. The payload is sha256 of the entry's HashIdPreimage (the
+ * `WithAddress` form for `addressV2` credentials, CAP-71). P-256: ECDSA over that payload, raw
+ * r‖s, low-S only (Soroban rejects high-S). Ed25519: over the 32-byte payload. Throws
+ * `bad_signature` otherwise, so forged entries cost no simulation and are not recorded.
+ */
+export function verifyEntrySignature(
+  v: Pick<ValidEntry, 'entry' | 'expirationLedger'>,
+  publicKeyHex: string,
+  networkPassphrase: string,
+): void {
+  const cred = v.entry.credentials;
+  const creds =
+    cred.type === 'sorobanCredentialsAddress' ? cred.address : cred.type === 'sorobanCredentialsAddressV2' ? cred.addressV2 : null;
+  if (!creds || creds.signature.type !== 'scvBytes') fail('bad_signature');
+  const sig = Buffer.from(creds.signature.bytes.value);
+  if (sig.length !== 64) fail('bad_signature');
+  let device: ReturnType<typeof deviceKeyObject>;
+  try {
+    device = deviceKeyObject(publicKeyHex);
+  } catch {
+    fail('bad_signature');
+  }
+  const preimage = Buffer.from(buildAuthorizationEntryPreimage(v.entry, v.expirationLedger, networkPassphrase).toXDR());
+  let ok: boolean;
+  if (device.kind === 'P256') {
+    const r = BigInt('0x' + sig.subarray(0, 32).toString('hex'));
+    const s = BigInt('0x' + sig.subarray(32).toString('hex'));
+    if (r === 0n || s === 0n || r >= P256_N || s > P256_N / 2n) fail('bad_signature');
+    // ECDSA-SHA256 over the preimage = ECDSA over the payload digest that `secp256r1_verify` checks.
+    ok = verify('sha256', preimage, { key: device.key, dsaEncoding: 'ieee-p1363' }, sig);
+  } else {
+    ok = verify(null, createHash('sha256').update(preimage).digest(), device.key, sig);
+  }
+  if (!ok) fail('bad_signature');
 }

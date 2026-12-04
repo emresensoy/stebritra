@@ -64,6 +64,11 @@ export function SiteHeader() {
         >
           <Image src="/logo.svg" alt="Stebritra home" width={94} height={40} priority />
         </Link>
+        <nav aria-label="Main" className="mr-auto text-sm">
+          <Link href="/panel" className={textLink}>
+            Panel
+          </Link>
+        </nav>
         <nav aria-label="Account" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           {session.kind === "loading" && <span className="text-slate">…</span>}
           {session.kind === "anonymous" && (

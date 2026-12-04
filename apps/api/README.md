@@ -121,3 +121,25 @@ pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s
 
 E2E tests mock the RPC. A live testnet test deploys its own throwaway wallet (build the contract
 first): `STEBRITRA_LIVE_TESTS=1 DATABASE_URL=…_test… pnpm test:e2e test/datahub.live.e2e-spec.ts`.
+
+## Owner panel (D-023)
+
+Contract: `docs/protocol/owner-api.md`. The owner signs in the browser with Freighter; this API
+builds and simulates unsigned transactions and submits signed ones. It holds no owner key and adds
+no signature. No cookies are read (`@SkipCsrf()`). Rate limits per IP: `src/owner/owner.controller.ts`.
+
+| Endpoint | Result |
+|---|---|
+| `GET /v1/owner/:address/wallets` | 200 `{ wallets, pending, unavailable }`: registered wallets whose on-chain owner (or pending owner) is the G-address. |
+| `GET /v1/wallets/:walletId` | 200 `{ wallet }` (info, key, pending owner from instance storage, balance; cached 15 s). 404 `unknown_wallet`. |
+| `GET /v1/wallets/:walletId/activity?limit=50` | 200 `{ items }`: paid records and blocked relay attempts (`RelayAttempt`, written on every relay 422), newest first. |
+| `GET /v1/fx?currency=TRY\|CLP` | 200 Reflector rate (mainnet oracles by simulation, cached 60 s); 503 `fx_stale` (> 900 s). |
+| `POST /v1/owner/tx` | 200 `{ xdr, networkPassphrase, simulation }` for `set_policy`, `revoke_key`, `withdraw`, `accept_owner`; 403 `not_owner` / `not_pending_owner`; 409 `no_pending_owner`; 422 `simulation_failed`. |
+| `POST /v1/owner/submit` | 200 `{ txHash, status: "SUCCESS", ledger }`; 202 `PENDING` after 30 s; 422 `tx_failed` / `tx_rejected`; 400 `invalid_tx`. |
+
+The API imports `@stebritra/stellar` (Reflector client): build the workspace packages before the
+API (`pnpm -r --filter "./packages/**" build`, or the root `pnpm build`).
+
+Live test (throwaway wallet, a `Keypair` signs in place of Freighter; covers `set_policy`,
+`withdraw`, a blocked relay, `propose_owner` + `accept_owner` and `revoke_key`):
+`STEBRITRA_LIVE_TESTS=1 DATABASE_URL=…_test… pnpm test:e2e test/owner.live.e2e-spec.ts`.

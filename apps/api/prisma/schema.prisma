@@ -414,6 +414,7 @@ model Device {
 
   invoices Invoice[]
   records  DataRecord[]
+  attempts RelayAttempt[]
 
   @@index([ownerUserId])
 }
@@ -473,6 +474,29 @@ model DataRecord {
   invoice     Invoice  @relation(fields: [invoiceId], references: [id])
   txHash      String
   createdAt   DateTime @default(now())
+
+  @@index([walletId, createdAt])
+}
+
+/// A device payment the relay refused with 422 (wallet limits, revoked key, balance), shown as
+/// "blocked" in the owner panel. No PII. At most a fixed number of rows per wallet per hour, and a
+/// short retention (datahub/relay-attempts.ts).
+model RelayAttempt {
+  id        String   @id @default(uuid()) @db.Uuid
+  walletId  String
+  device    Device   @relation(fields: [walletId], references: [walletId])
+  /// Recipient the device asked to pay (G- or C-address).
+  to        String
+  /// Token base units (7 decimals).
+  amount    BigInt
+  /// Relay result code 1–6 (lora-payload.md).
+  result    Int
+  reason    String
+  invoiceId String?  @db.Uuid
+  counter   Int?
+  /// Set only when a transaction failed on chain.
+  txHash    String?
+  createdAt DateTime @default(now())
 
   @@index([walletId, createdAt])
 }

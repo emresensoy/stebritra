@@ -19,6 +19,11 @@ export class DevicesService {
     return this.prisma.device.findUnique({ where: { walletId } });
   }
 
+  /** Registered devices, oldest first (the owner panel filters them by on-chain owner). */
+  list(take: number): Promise<Device[]> {
+    return this.prisma.device.findMany({ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take });
+  }
+
   /** Inserts the device, or updates key, TTN id and name if the wallet is already registered. */
   register(d: NewDevice): Promise<Device> {
     const data = { ttnDeviceId: d.ttnDeviceId, publicKey: d.publicKey, name: d.name, ownerUserId: d.ownerUserId ?? null };

@@ -73,7 +73,11 @@ The service checks, in this order, and stops at the first failure:
      - `amount` is an i128 above 0;
    - no sub-invocations.
 2. The wallet is registered (else 404 `unknown_wallet`), and `record.ttnDeviceId` equals the
-   device's `ttnDeviceId` (else 400). Then the per-wallet rate limit.
+   device's `ttnDeviceId` (else 400). The signature must verify against the registered device
+   key, as the wallet's `__check_auth` will (else 400 `invalid_entry` with `detail: "bad_signature"`,
+   with no simulation and nothing recorded): payload = sha256 of the entry's HashIdPreimage
+   (`WithAddress` form for `addressV2`); P-256 is ECDSA over that payload with raw r‖s and
+   low S only; Ed25519 signs the 32-byte payload. Then the per-wallet rate limit.
 3. If `invoiceId` is set, the invoice must:
    - exist;
    - belong to this wallet;
@@ -137,6 +141,9 @@ Response 422 (rejected by the wallet or the chain; `txHash` only if a transactio
 ```json
 { "ok": false, "result": 1, "reason": "OverPerTxLimit" }
 ```
+Every 422 is also stored (table `RelayAttempt`, capped per wallet) and shown as "blocked" in the
+owner panel (`owner-api.md`, Activity).
+
 Result codes match the LoRa downlink (`lora-payload.md`). `reason` strings:
 - 0: paid
 - 1: `OverPerTxLimit`
@@ -150,7 +157,9 @@ Other errors:
 - 400 `invalid_entry` with a `detail` field, when the entry fails validation or does not match
   the invoice or device. A malformed body is a plain 400;
 - 404 `unknown_wallet` / `unknown_invoice`;
-- 409 `invoice_paid` / `invoice_expired` / `invoice_pending` (with `txHash`);
+- 409 `invoice_paid` (with the paying `txHash`) / `invoice_expired` / `invoice_pending` (with `txHash`).
+  Two relays for the same invoice never both pay: exactly one gets 200, the other 409. Settling a
+  confirmed transaction is idempotent (relay, retry and sweep may race; one writes, the rest see it paid);
 - 429 `rate_limited` (per IP or per wallet);
 - 500 `not_recorded` with `txHash` (paid on chain, not yet recorded; the sweep records it);
 - 502 `network` (RPC failure). It has a `txHash` when a transaction was sent but its outcome is

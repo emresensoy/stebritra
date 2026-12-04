@@ -160,6 +160,7 @@ describe.skipIf(!LIVE)('data hub relay on testnet (live)', () => {
 
   afterAll(async () => {
     if (prisma && wallet) {
+      await prisma.relayAttempt.deleteMany({ where: { walletId: wallet } });
       await prisma.dataRecord.deleteMany({ where: { walletId: wallet } });
       await prisma.invoice.deleteMany({ where: { walletId: wallet } });
       await prisma.device.deleteMany({ where: { walletId: wallet } });
