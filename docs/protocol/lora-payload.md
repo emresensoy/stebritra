@@ -71,3 +71,15 @@ Suggested screen (128×64 OLED): result text, amount as `0.050 USDC`, `tx 1a2b3c
 - Use a data rate of SF7–SF9 for the demo. At SF12, one uplink takes about 1.8 s of airtime, and
   TTN's fair use (30 s uplink airtime per device per day) allows only about 16 uplinks a day.
 - Uplinks stay unconfirmed. The port 11 downlink is the confirmation.
+
+## Test vectors
+
+Example values only (the coordinates are central Santiago, not a real device).
+
+| Message | Hex | Base64 (TTN `frm_payload`) |
+|---|---|---|
+| Type 1: counter 17, lat −33.448890, lon −70.669265, fix | `010011FE019C46FBC9AC2F01` | `AQAR/gGcRvvJrC8B` |
+| Type 2: counter 18, 50 USDC | `0200120000C350` | `AgASAADDUA==` |
+| Type 3: poll for counter 17 | `030011` | `AwAR` |
+| Downlink: paid, counter 17, 0.050 USDC, tx 1a2b3c4d… | `000011000000321A2B3C4D` | `AAARAAAAMhorPE0=` |
+| Downlink: payee not allowed, counter 18, 50 USDC | `0300120000C35000000000` | `AwASAADDUAAAAAA=` |
