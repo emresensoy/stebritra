@@ -1,5 +1,6 @@
 // Gateway daemon: `node src/main.ts [--dry-run]`. Configuration comes from the environment
 // (systemd EnvironmentFile=/etc/stebritra/gateway.env); see README.md.
+import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { parseArgs } from "node:util";
 import pino, { type Logger } from "pino";
 import { Chain } from "./chain.ts";
@@ -40,6 +41,9 @@ export async function startupChecks(o: { chain: Pick<Chain, "walletKey" | "prefl
 
 async function main(): Promise<void> {
   process.umask(0o077);
+  // Node gives each address 250 ms to connect (happy eyeballs), then fails with ETIMEDOUT. Slow
+  // links (a home network to the RPC's CDN: 0.5–3 s) need longer; the request timeouts still apply.
+  setDefaultAutoSelectFamilyAttemptTimeout(5_000);
   const { values } = parseArgs({ options: { "dry-run": { type: "boolean", default: false } } });
   const cfg = loadConfig(process.env, { dryRun: values["dry-run"] });
   const log = pino({ level: cfg.LOG_LEVEL, base: { svc: "stebritra-gateway" } });
