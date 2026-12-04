@@ -1,6 +1,6 @@
 "use client";
 
-import { TESTNET_PASSPHRASE } from "@/lib/panel";
+import { TESTNET_PASSPHRASE } from "./panel";
 
 /**
  * Freighter (browser wallet) access for the owner panel (D-023). The module is loaded on demand
@@ -47,11 +47,31 @@ export async function connectFreighter(): Promise<FreighterResult<{ address: str
   }
 }
 
+/** How long the panel waits for the owner to answer the Freighter prompt. */
+export const SIGN_TIMEOUT_MS = 120_000;
+
+/** Resolves with `fallback` when `p` does not settle within `ms` (the Freighter prompt can be left open or hidden). */
+export function withTimeout<T, F>(p: Promise<T>, ms: number, fallback: F): Promise<T | F> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<F>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), ms);
+  });
+  return Promise.race<T | F>([p, timeout]).finally(() => clearTimeout(timer));
+}
+
+const SIGN_TIMED_OUT = { timedOut: true } as const;
+
 /** Signs a transaction envelope built by the API. */
 export async function signWithFreighter(xdr: string, address: string, networkPassphrase: string): Promise<FreighterResult<string>> {
   try {
     const f = await api();
-    const res = await f.signTransaction(xdr, { networkPassphrase, address });
+    const res = await withTimeout(f.signTransaction(xdr, { networkPassphrase, address }), SIGN_TIMEOUT_MS, SIGN_TIMED_OUT);
+    if ("timedOut" in res) {
+      return {
+        ok: false,
+        message: "Freighter did not answer. Open the Freighter extension to finish or reject the request, or reload this page and try again.",
+      };
+    }
     if (res.error || !res.signedTxXdr) return failure(res.error, "Freighter did not sign the transaction.");
     if (res.signerAddress && res.signerAddress !== address) {
       return { ok: false, message: "Freighter signed with a different account. Select the connected account and try again." };
