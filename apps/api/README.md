@@ -98,7 +98,7 @@ CSRF header (`@SkipCsrf()`; they read no cookies). Quote and relay are rate-limi
 | Endpoint | Result |
 |---|---|
 | `POST /v1/data/quote` | 200 invoice (5 min). 404 `unknown_wallet`, 429, 503 `datahub_disabled` without `DATAHUB_ACCOUNT`. |
-| `POST /v1/relay` | 200 `{ ok, txHash, ledger, result: 0 }`; 422 `{ ok: false, result, reason }` (codes as in `lora-payload.md`); 400 `invalid_entry` + `detail`; 404 `unknown_wallet` / `unknown_invoice`; 409 `invoice_paid` / `invoice_expired`; 429; 502 `network` (+ `txHash` when sent but unconfirmed after 30 s); 503 `relay_disabled` without `RELAYER_SECRET`. |
+| `POST /v1/relay` | 200 `{ ok, txHash, ledger, result: 0 }`; 422 `{ ok: false, result, reason }` (codes as in `lora-payload.md`); 400 `invalid_entry` + `detail`; 404 `unknown_wallet` / `unknown_invoice`; 409 `invoice_paid` / `invoice_expired` / `invoice_pending`; 429; 502 `network` (+ `txHash` when sent but unconfirmed after 30 s: the invoice becomes `pending`, see gateway-api.md "Pending payments"); 503 `relay_disabled` without `RELAYER_SECRET`. |
 | `GET /v1/data?wallet=C…&limit=50` | 200 `{ records: [...] }`, newest first, lat/lon rounded to 2 decimals. |
 
 Settings (zod, `src/config.ts`): `STELLAR_NETWORK` (only `testnet`), `STELLAR_RPC_URL`,

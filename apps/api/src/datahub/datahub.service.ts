@@ -5,8 +5,8 @@ import { DevicesService } from '../devices/devices.service.js';
 import type { Invoice } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { InvalidEntryError, validateAuthEntry, type ValidEntry } from './entry-validation.js';
-import { checkInvoiceForPayment, effectiveStatus, INVOICE_TTL_MS } from './invoice-state.js';
-import { NetworkError, RelayerService } from './relayer.service.js';
+import { checkInvoiceForPayment, effectiveStatus, INVOICE_TTL_MS, resolvePending, SETTLEABLE } from './invoice-state.js';
+import { NetworkError, RelayerService, type PaymentOutcome } from './relayer.service.js';
 import type { RelayReason } from './results.js';
 
 export interface QuoteInput {
@@ -86,15 +86,29 @@ export class DatahubService {
     if (input.record && input.record.ttnDeviceId !== device.ttnDeviceId) {
       throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: 'record.ttnDeviceId is not this wallet’s device' });
     }
-    // Early answer before queueing; checked again inside the queue.
-    if (input.invoiceId) await this.payableInvoice(input.invoiceId, p);
+    // Early answer before queueing; checked again inside the queue, where pending invoices are resolved.
+    if (input.invoiceId) await this.payableInvoice(input.invoiceId, p, true);
 
     const outcome = await this.network(() =>
-      this.relayer.exclusive(async () => {
-        const invoice = input.invoiceId ? await this.payableInvoice(input.invoiceId, p) : null;
-        const res = await this.relayer.pay(p);
-        if (res.ok) await this.settle(p, res.txHash, invoice, input.record);
-        return res;
+      this.relayer.exclusive(async (): Promise<PaymentOutcome> => {
+        let invoice: Invoice | null = null;
+        if (input.invoiceId) {
+          invoice = await this.payableInvoice(input.invoiceId, p, true);
+          if (invoice.status === 'pending') {
+            const done = await this.resolvePendingInvoice(invoice, p, input.record);
+            if (done) return done;
+            invoice = await this.payableInvoice(input.invoiceId, p, false);
+          }
+        }
+        try {
+          const res = await this.relayer.pay(p);
+          if (res.ok) await this.settle(p, res.txHash, invoice, input.record);
+          return res;
+        } catch (e) {
+          // Sent but unconfirmed: never send a second transaction while this one may still land.
+          if (invoice && e instanceof NetworkError && e.txHash) await this.markPending(invoice.id, e.txHash, e.txExpiresAt);
+          throw e;
+        }
       }),
     );
     if (outcome.ok) return { status: 200, body: { ok: true, txHash: outcome.txHash, ledger: outcome.ledger, result: 0 } };
@@ -136,8 +150,11 @@ export class DatahubService {
     return this.env.DATAHUB_ACCOUNT;
   }
 
-  /** The invoice if this payment may pay it now; otherwise the HTTP error. Marks expired invoices. */
-  private async payableInvoice(id: string, p: ValidEntry): Promise<Invoice> {
+  /**
+   * The invoice if this payment may pay it now (or, with `allowPending`, once its pending
+   * transaction is resolved); otherwise the HTTP error. Marks expired invoices.
+   */
+  private async payableInvoice(id: string, p: ValidEntry, allowPending: boolean): Promise<Invoice> {
     const inv = await this.prisma.invoice.findUnique({ where: { id } });
     if (!inv) throw httpError(HttpStatus.NOT_FOUND, 'unknown_invoice');
     const now = new Date();
@@ -146,22 +163,52 @@ export class DatahubService {
     }
     const check = checkInvoiceForPayment(inv, { wallet: p.wallet, to: p.to, amount: p.amount, token: this.env.USDC_CONTRACT_ID }, now);
     if (check.ok) return inv;
+    if (check.error === 'invoice_pending' && allowPending) return inv;
     if (check.error === 'invalid_entry') throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: check.detail });
     throw httpError(HttpStatus.CONFLICT, check.error);
   }
 
-  /** After a confirmed payment: invoice open → paid and the record, in one DB transaction. */
+  /**
+   * A pending invoice's stored transaction decides (invoice-state.ts `resolvePending`): landed →
+   * paid, answered with that hash; failed or dead → open again (null: the caller pays normally);
+   * may still land → 409 `invoice_pending`.
+   */
+  private async resolvePendingInvoice(inv: Invoice, p: ValidEntry, record: RecordInput | undefined): Promise<PaymentOutcome | null> {
+    const txHash = inv.txHash;
+    if (!txHash) throw new Error(`pending invoice ${inv.id} has no txHash`);
+    const tx = await this.relayer.transactionStatus(txHash);
+    const decision = resolvePending(tx, inv.txExpiresAt, new Date());
+    if (decision === 'paid' && tx.status === 'SUCCESS') {
+      await this.settle(p, txHash, inv, record);
+      return { ok: true, txHash, ledger: tx.ledger };
+    }
+    if (decision === 'reopen') {
+      this.log.log(`invoice ${inv.id}: pending ${txHash} ${tx.status === 'FAILED' ? 'failed' : 'expired unseen'}; reopened`);
+      await this.prisma.invoice.updateMany({ where: { id: inv.id, status: 'pending' }, data: { status: 'open', txHash: null, txExpiresAt: null } });
+      return null;
+    }
+    throw httpError(HttpStatus.CONFLICT, 'invoice_pending', { txHash });
+  }
+
+  private async markPending(invoiceId: string, txHash: string, txExpiresAt: Date | undefined) {
+    await this.prisma.invoice.updateMany({
+      where: { id: invoiceId, status: { in: ['open', 'expired'] } },
+      data: { status: 'pending', txHash, txExpiresAt: txExpiresAt ?? new Date(Date.now() + INVOICE_TTL_MS) },
+    });
+  }
+
+  /** After a confirmed payment: invoice → paid and the record (if not stored yet), in one DB transaction. */
   private async settle(p: ValidEntry, txHash: string, invoice: Invoice | null, record: RecordInput | undefined) {
     try {
       await this.prisma.$transaction(async (db) => {
         if (invoice) {
           const { count } = await db.invoice.updateMany({
-            // `expired → paid` too: the payment started while the invoice was open (invoice-state.ts).
-            where: { id: invoice.id, status: { in: ['open', 'expired'] } },
+            // `pending/expired → paid` too: the payment started while the invoice was open (invoice-state.ts).
+            where: { id: invoice.id, status: { in: SETTLEABLE } },
             data: { status: 'paid', txHash, paidAt: new Date() },
           });
           if (count !== 1) throw new Error(`invoice ${invoice.id} was not payable at settlement`);
-          if (record) {
+          if (record && !(await db.dataRecord.findUnique({ where: { invoiceId: invoice.id } }))) {
             await db.dataRecord.create({
               data: {
                 walletId: p.wallet,

@@ -4,6 +4,7 @@ import { SerialQueue } from '../common/serial-queue.js';
 import { ENV, type Env } from '../config.js';
 import { networkPassphrase, simulateRead, SimulationFailedError, STELLAR_RPC, type StellarRpc } from '../stellar/soroban.js';
 import type { ValidEntry } from './entry-validation.js';
+import type { PendingTxStatus } from './invoice-state.js';
 import { mapPaymentFailure, type Rejection } from './results.js';
 
 /** The RPC failed or did not answer in time (HTTP 502 `network`). */
@@ -12,6 +13,8 @@ export class NetworkError extends Error {
     message: string,
     /** Set when the transaction was sent but its outcome is unknown. */
     readonly txHash?: string,
+    /** Upper time bound of that transaction: it cannot land after this. */
+    readonly txExpiresAt?: Date,
   ) {
     super(message);
   }
@@ -116,6 +119,7 @@ export class RelayerService {
       const ready = rpc.assembleTransaction(tx, sim).build();
       ready.sign(kp);
       const hash = Buffer.from(ready.hash()).toString('hex');
+      const expiresAt = new Date(Number(ready.timeBounds?.maxTime ?? 0) * 1000);
 
       let sent: rpc.Api.SendTransactionResponse;
       try {
@@ -123,7 +127,7 @@ export class RelayerService {
       } catch (e) {
         // The RPC may or may not have the transaction; re-read the sequence next time.
         this.sequence = null;
-        throw new NetworkError(`sendTransaction: ${message(e)}`, hash);
+        throw new NetworkError(`sendTransaction: ${message(e)}`, hash, expiresAt);
       }
       if (sent.status === 'TRY_AGAIN_LATER') throw new NetworkError('sendTransaction: TRY_AGAIN_LATER');
       if (sent.status === 'ERROR') {
@@ -134,8 +138,21 @@ export class RelayerService {
       }
       // PENDING or DUPLICATE: the sequence number is used.
       this.sequence = (BigInt(seq) + 1n).toString();
-      return this.waitFor(p, hash);
+      return this.waitFor(p, hash, expiresAt);
     }
+  }
+
+  /** Status of an earlier transaction (pending invoices). RPC failures throw NetworkError. */
+  async transactionStatus(hash: string): Promise<PendingTxStatus> {
+    let res: rpc.Api.GetTransactionResponse;
+    try {
+      res = await this.rpcServer.getTransaction(hash);
+    } catch (e) {
+      throw new NetworkError(`getTransaction: ${message(e)}`, hash);
+    }
+    if (res.status === rpc.Api.GetTransactionStatus.SUCCESS) return { status: 'SUCCESS', ledger: res.ledger };
+    if (res.status === rpc.Api.GetTransactionStatus.FAILED) return { status: 'FAILED' };
+    return { status: 'NOT_FOUND' };
   }
 
   /**
@@ -174,7 +191,7 @@ export class RelayerService {
     return this.sequence;
   }
 
-  private async waitFor(p: ValidEntry, hash: string): Promise<PaymentOutcome> {
+  private async waitFor(p: ValidEntry, hash: string, expiresAt: Date): Promise<PaymentOutcome> {
     const deadline = Date.now() + this.settings.pollTimeoutMs;
     for (;;) {
       let res: rpc.Api.GetTransactionResponse | null = null;
@@ -187,7 +204,7 @@ export class RelayerService {
       if (res?.status === rpc.Api.GetTransactionStatus.FAILED) {
         return this.reject(p, `transaction failed: ${JSON.stringify(res.resultXdr?.toJSON() ?? null)}`, hash);
       }
-      if (Date.now() >= deadline) throw new NetworkError('transaction not confirmed within the timeout', hash);
+      if (Date.now() >= deadline) throw new NetworkError('transaction not confirmed within the timeout', hash, expiresAt);
       await new Promise((r) => setTimeout(r, this.settings.pollIntervalMs));
     }
   }

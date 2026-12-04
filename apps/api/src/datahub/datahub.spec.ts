@@ -4,7 +4,7 @@ import { SerialQueue } from '../common/serial-queue.js';
 import type { Env } from '../config.js';
 import { decodeDeviceKey } from '../devices/wallet-key.js';
 import { InvalidEntryError, MAX_EXPIRY_LEDGERS, validateAuthEntry } from './entry-validation.js';
-import { canTransition, checkInvoiceForPayment, effectiveStatus } from './invoice-state.js';
+import { canTransition, checkInvoiceForPayment, effectiveStatus, PENDING_GRACE_MS, resolvePending, SETTLEABLE } from './invoice-state.js';
 import { NetworkError, RelayerService, RelayerSettings } from './relayer.service.js';
 import { contractErrorCode, mapPaymentFailure } from './results.js';
 
@@ -121,14 +121,33 @@ describe('invoice state machine', () => {
     expect(effectiveStatus({ status: 'expired', expiresAt: new Date(now.getTime() + 1e6) }, now)).toBe('expired');
   });
 
-  it('allows open → paid | expired and late settlement expired → paid only', () => {
-    expect(canTransition('open', 'paid')).toBe(true);
-    expect(canTransition('open', 'expired')).toBe(true);
-    expect(canTransition('expired', 'paid')).toBe(true);
-    expect(canTransition('paid', 'open')).toBe(false);
-    expect(canTransition('paid', 'expired')).toBe(false);
-    expect(canTransition('expired', 'open')).toBe(false);
-    expect(canTransition('open', 'open')).toBe(false);
+  it('allows exactly the documented transitions', () => {
+    const allowed = ['open>paid', 'open>expired', 'open>pending', 'pending>paid', 'pending>open', 'expired>paid'];
+    const all = ['open', 'pending', 'paid', 'expired'] as const;
+    for (const from of all) {
+      for (const to of all) expect(canTransition(from, to), `${from}>${to}`).toBe(allowed.includes(`${from}>${to}`));
+    }
+    expect([...SETTLEABLE].sort()).toEqual(['expired', 'open', 'pending']);
+  });
+
+  it('does not expire pending invoices lazily and reports them after the match checks', () => {
+    const pending = { ...open, status: 'pending' as const, expiresAt: new Date(now.getTime() - 1) };
+    expect(effectiveStatus(pending, now)).toBe('pending');
+    expect(checkInvoiceForPayment(pending, pay, now)).toEqual({ ok: false, error: 'invoice_pending' });
+    expect(checkInvoiceForPayment(pending, { ...pay, amount: 1n }, now)).toMatchObject({ error: 'invalid_entry' });
+  });
+
+  it('resolves a pending transaction: landed → paid, failed or dead → reopen, else wait', () => {
+    const exp = new Date(now.getTime() - PENDING_GRACE_MS - 1);
+    const live = new Date(now.getTime() + 10_000);
+    expect(resolvePending({ status: 'SUCCESS', ledger: 9 }, live, now)).toBe('paid');
+    expect(resolvePending({ status: 'SUCCESS', ledger: 9 }, exp, now)).toBe('paid');
+    expect(resolvePending({ status: 'FAILED' }, live, now)).toBe('reopen');
+    expect(resolvePending({ status: 'NOT_FOUND' }, exp, now)).toBe('reopen');
+    expect(resolvePending({ status: 'NOT_FOUND' }, live, now)).toBe('wait');
+    // Within the grace period after the time bound it may still be in a closing ledger.
+    expect(resolvePending({ status: 'NOT_FOUND' }, new Date(now.getTime() - 1000), now)).toBe('wait');
+    expect(resolvePending({ status: 'NOT_FOUND' }, null, now)).toBe('wait');
   });
 
   it('accepts an exact payment of an open invoice', () => {
@@ -299,6 +318,23 @@ describe('RelayerService', () => {
       .catch((e: unknown) => e);
     expect(err).toBeInstanceOf(NetworkError);
     expect((err as NetworkError).txHash).toMatch(/^[0-9a-f]{64}$/);
+    // The transaction's upper time bound (setTimeout(60)) comes with it.
+    const ttl = (err as NetworkError).txExpiresAt!.getTime() - Date.now();
+    expect(ttl).toBeGreaterThan(50_000);
+    expect(ttl).toBeLessThanOrEqual(61_000);
+  });
+
+  it('reads the status of an earlier transaction', async () => {
+    const r = fakeRpc();
+    const s = service(r);
+    r.getTransaction.mockResolvedValueOnce({ status: 'SUCCESS', ledger: 9 });
+    await expect(s.transactionStatus('h')).resolves.toEqual({ status: 'SUCCESS', ledger: 9 });
+    r.getTransaction.mockResolvedValueOnce({ status: 'FAILED', ledger: 9 });
+    await expect(s.transactionStatus('h')).resolves.toEqual({ status: 'FAILED' });
+    r.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' });
+    await expect(s.transactionStatus('h')).resolves.toEqual({ status: 'NOT_FOUND' });
+    r.getTransaction.mockRejectedValueOnce(new Error('down'));
+    await expect(s.transactionStatus('h')).rejects.toBeInstanceOf(NetworkError);
   });
 
   it('re-reads the sequence and retries once after a bad-sequence send error', async () => {

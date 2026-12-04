@@ -420,27 +420,32 @@ model Device {
 
 enum InvoiceStatus {
   open
+  /// A transaction was sent but not confirmed in time; `txHash` may still land until `txExpiresAt`.
+  pending
   paid
   expired
 }
 
-/// A price quote the device pays through the relay (open → paid | expired).
+/// A price quote the device pays through the relay (open → paid | expired | pending; see invoice-state.ts).
 model Invoice {
-  id        String        @id @default(uuid()) @db.Uuid
-  walletId  String
-  device    Device        @relation(fields: [walletId], references: [walletId])
+  id          String        @id @default(uuid()) @db.Uuid
+  walletId    String
+  device      Device        @relation(fields: [walletId], references: [walletId])
   /// Recipient G-address (data service account).
-  payTo     String
+  payTo       String
   /// Token contract (testnet USDC SAC).
-  token     String
+  token       String
   /// Token base units (7 decimals).
-  amount    BigInt
-  kind      String
-  status    InvoiceStatus @default(open)
-  expiresAt DateTime
-  txHash    String?       @unique
-  createdAt DateTime      @default(now())
-  paidAt    DateTime?
+  amount      BigInt
+  kind        String
+  status      InvoiceStatus @default(open)
+  expiresAt   DateTime
+  /// The paying transaction (pending or paid).
+  txHash      String?       @unique
+  /// Upper time bound of the pending transaction: after it, an unknown transaction can no longer land.
+  txExpiresAt DateTime?
+  createdAt   DateTime      @default(now())
+  paidAt      DateTime?
 
   record DataRecord?
 

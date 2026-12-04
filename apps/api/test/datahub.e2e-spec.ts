@@ -202,16 +202,102 @@ describe('data hub: quote, relay, records (e2e)', () => {
       expect(fake.sendTransaction).not.toHaveBeenCalled();
     });
 
-    it('answers 502 network when the RPC fails, and 502 with the hash on a confirmation timeout', async () => {
+    it('answers 502 network when the RPC fails', async () => {
       const q = await quote();
       fake.getLatestLedger.mockRejectedValueOnce(new Error('ECONNREFUSED'));
-      let res = await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(22) }).expect(502);
+      const res = await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(22) }).expect(502);
       expect(res.body).toEqual({ error: 'network' });
+      await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'open', txHash: null });
+    });
 
-      fake.getTransaction.mockResolvedValue({ status: 'NOT_FOUND' });
-      res = await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(22) }).expect(502);
-      expect(res.body).toEqual({ error: 'network', txHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
-      await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'open' });
+    describe('pending invoices (sent, not confirmed within 30 s)', () => {
+      /** Relays a fresh entry for the quote and expects `status` (and `body` if given). */
+      async function relayFor(q: { invoiceId: string; payTo: string; amount: string }, counter: number, status: number, body?: object) {
+        const authEntry = await entryFor(q);
+        const req = http.post('/v1/relay').send({ authEntry, invoiceId: q.invoiceId, record: record(counter) });
+        return body === undefined ? req.expect(status) : req.expect(status, body);
+      }
+
+      /** A quote whose first relay timed out: 502 with the hash, invoice pending. */
+      async function pendingQuote(counter: number) {
+        const q = await quote();
+        fake.getTransaction.mockResolvedValue({ status: 'NOT_FOUND' });
+        const res = await relayFor(q, counter, 502);
+        expect(res.body).toEqual({ error: 'network', txHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+        const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } });
+        expect(inv).toMatchObject({ status: 'pending', txHash: res.body.txHash });
+        expect(inv.txExpiresAt!.getTime()).toBeGreaterThan(Date.now());
+        vi.clearAllMocks();
+        return { q, txHash: res.body.txHash as string };
+      }
+
+      it('a timeout stores the hash with status pending; while it may still land: 409 invoice_pending, nothing sent', async () => {
+        const { q, txHash } = await pendingQuote(30);
+        fake.getTransaction.mockResolvedValue({ status: 'NOT_FOUND' });
+        const res = await relayFor(q, 30, 409);
+        expect(res.body).toEqual({ error: 'invoice_pending', txHash });
+        expect(fake.getTransaction).toHaveBeenCalledWith(txHash);
+        expect(fake.simulateTransaction).not.toHaveBeenCalled();
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+      });
+
+      it('the stored transaction landed: paid with that hash and the record, 200, nothing sent', async () => {
+        const { q, txHash } = await pendingQuote(31);
+        fake.getTransaction.mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 7 });
+        const res = await relayFor(q, 31, 200);
+        expect(res.body).toEqual({ ok: true, txHash, ledger: LATEST + 7, result: 0 });
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+        const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId }, include: { record: true } });
+        expect(inv).toMatchObject({ status: 'paid', txHash });
+        expect(inv.record).toMatchObject({ counter: 31, txHash });
+        await relayFor(q, 31, 409, { error: 'invoice_paid' });
+      });
+
+      it('the stored transaction failed: back to open and paid with a new transaction', async () => {
+        const { q, txHash } = await pendingQuote(32);
+        fake.getTransaction.mockResolvedValueOnce({ status: 'FAILED', ledger: LATEST + 3 }).mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 9 });
+        const res = await relayFor(q, 32, 200);
+        expect(res.body).toMatchObject({ ok: true, ledger: LATEST + 9 });
+        expect(res.body.txHash).not.toBe(txHash);
+        expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
+        await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'paid', txHash: res.body.txHash });
+      });
+
+      it('unknown after its time bound: back to open and paid with a new transaction', async () => {
+        const { q, txHash } = await pendingQuote(33);
+        await prisma.invoice.update({ where: { id: q.invoiceId }, data: { txExpiresAt: new Date(Date.now() - 60_000) } });
+        fake.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' }).mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 4 });
+        const res = await relayFor(q, 33, 200);
+        expect(res.body.txHash).not.toBe(txHash);
+        expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
+      });
+
+      it('reopened but the quote has expired meanwhile: 409 invoice_expired, nothing sent', async () => {
+        const { q } = await pendingQuote(34);
+        await prisma.invoice.update({
+          where: { id: q.invoiceId },
+          data: { txExpiresAt: new Date(Date.now() - 60_000), expiresAt: new Date(Date.now() - 1000) },
+        });
+        fake.getTransaction.mockResolvedValue({ status: 'FAILED', ledger: 1 });
+        await relayFor(q, 34, 409, { error: 'invoice_expired' });
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+        await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'expired', txHash: null });
+      });
+
+      it('RPC down while checking the stored transaction: 502 with that hash, still pending', async () => {
+        const { q, txHash } = await pendingQuote(35);
+        fake.getTransaction.mockRejectedValue(new Error('ECONNRESET'));
+        await relayFor(q, 35, 502, { error: 'network', txHash });
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+        await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'pending', txHash });
+      });
+
+      it('a send that errors at the transport is pending too', async () => {
+        const q = await quote();
+        fake.sendTransaction.mockRejectedValueOnce(new Error('socket hang up'));
+        const res = await relayFor(q, 36, 502);
+        await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'pending', txHash: res.body.txHash });
+      });
     });
 
     it('rate-limits quote and relay per IP', async () => {
