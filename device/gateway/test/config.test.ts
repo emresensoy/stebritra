@@ -43,3 +43,35 @@ test("invalid values are rejected without echoing secrets", () => {
     assert.throws(() => loadConfig({ ...base, ...b }), (e: Error) => /invalid configuration/.test(e.message) && !e.message.includes("secret-value"), JSON.stringify(b));
   }
 });
+
+test("fleet mode: off when both keys are unset or empty, parsed when both are set", () => {
+  assert.equal(loadConfig(base).fleet, undefined);
+  assert.equal(loadConfig({ ...base, TTN_GATEWAY_ID: "", FLEET_GATEWAY_IDS: " " }).fleet, undefined);
+  assert.deepEqual(loadConfig({ ...base, TTN_GATEWAY_ID: "emre-gateway-one", FLEET_GATEWAY_IDS: "emre-gateway-one, emre-gateway-ucuncu" }).fleet, {
+    self: "emre-gateway-one",
+    members: ["emre-gateway-one", "emre-gateway-ucuncu"],
+  });
+  assert.deepEqual(loadConfig({ ...base, TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: "gw1" }).fleet, { self: "gw1", members: ["gw1"] });
+  const max = "a".repeat(36);
+  assert.equal(loadConfig({ ...base, TTN_GATEWAY_ID: max, FLEET_GATEWAY_IDS: max }).fleet?.self, max);
+});
+
+test("fleet mode: inconsistent or malformed keys are refused at startup", () => {
+  const bad: [Record<string, string>, RegExp][] = [
+    [{ TTN_GATEWAY_ID: "emre-gateway-one" }, /set together/],
+    [{ FLEET_GATEWAY_IDS: "emre-gateway-one,emre-gateway-ucuncu" }, /set together/],
+    [{ TTN_GATEWAY_ID: "emre-gateway-iki", FLEET_GATEWAY_IDS: "emre-gateway-one,emre-gateway-ucuncu" }, /must include TTN_GATEWAY_ID/],
+    [{ TTN_GATEWAY_ID: "emre-gateway-one", FLEET_GATEWAY_IDS: "emre-gateway-one,,emre-gateway-ucuncu" }, /empty entry/],
+    [{ TTN_GATEWAY_ID: "emre-gateway-one", FLEET_GATEWAY_IDS: "emre-gateway-one,emre-gateway-ucuncu," }, /empty entry/],
+    [{ TTN_GATEWAY_ID: "emre-gateway-one", FLEET_GATEWAY_IDS: "emre-gateway-one,emre-gateway-one" }, /duplicate/],
+    [{ TTN_GATEWAY_ID: "Emre-Gateway-One", FLEET_GATEWAY_IDS: "Emre-Gateway-One" }, /TTN_GATEWAY_ID is not a TTN gateway id/],
+    [{ TTN_GATEWAY_ID: "gw", FLEET_GATEWAY_IDS: "gw" }, /TTN_GATEWAY_ID is not/],
+    [{ TTN_GATEWAY_ID: "a".repeat(37), FLEET_GATEWAY_IDS: "a".repeat(37) }, /TTN_GATEWAY_ID is not/],
+    [{ TTN_GATEWAY_ID: "-gw1", FLEET_GATEWAY_IDS: "-gw1" }, /TTN_GATEWAY_ID is not/],
+    [{ TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: "gw1,gw_2" }, /"gw_2" is not a TTN gateway id/],
+    [{ TTN_GATEWAY_ID: "gw1", FLEET_GATEWAY_IDS: "gw1,gw--2" }, /"gw--2" is not/],
+  ];
+  for (const [b, re] of bad) {
+    assert.throws(() => loadConfig({ ...base, ...b }), (e: Error) => /^invalid configuration: /.test(e.message) && re.test(e.message) && !e.message.includes("secret-value"), JSON.stringify(b));
+  }
+});
