@@ -76,7 +76,24 @@ End state:
 - [V] Rejected attempts fail in simulation, so they never reach the ledger and cost nothing.
   - Submitting the transaction anyway would fail on-chain the same way. This could be shown once for the video.
 - [V] stellar-cli 30 needs `--no-default-features` on this server (`libdbus-sys` fails to build without libdbus headers).
-- [U] Still to do: sign with the ATECC608A itself.
-  - Run `stebritra-hw sign-digest` over SSH.
-  - The owner calls `rotate_key` to the chip's key.
-  - Then repeat the table.
+## Results with the ATECC608A (same wallet, same day)
+
+The chip's public key was read with `stebritra-hw pubkey` and matches the recorded fingerprint
+`f509043c…91a5`. The owner rotated the wallet to it (`rotate_key`, tx `4e7e6e0e…e75c`) and raised
+the daily cap to 45 XLM (`set_policy`).
+
+Signing runs `stebritra-hw sign-digest <payload>` over SSH. This is sign-only: no key generation and
+no slot changes. I2C was clean (`dmesg | grep rk3x-i2c` = 0) before and after.
+
+| Attempt | Result |
+|---|---|
+| 1 XLM signed with the old software key | ❌ rejected (key rotated) |
+| 5 XLM to payee, chip-signed | ✅ `2ca599b0…1cb2` (signing incl. SSH 401 ms) |
+| 5 XLM to payee, chip-signed | ✅ `32c99e30…6f55` (406 ms) |
+| 11 XLM, chip-signed (over per-tx) | ❌ rejected |
+| 1 XLM to a stranger, chip-signed | ❌ rejected |
+
+- [V] The ATECC608A key controls the Soroban wallet directly. The key never leaves the chip.
+- [V] Low-S normalization is required. In a sample, 7 of 8 chip signatures were high-S. The client
+  normalizes with `s = n - s`, which keeps the signature valid.
+- [V] `stebritra-hw` prints hex in upper case. Compare case-insensitively.
