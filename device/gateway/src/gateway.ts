@@ -39,8 +39,12 @@ export interface GatewaySettings {
   attacker: string;
   expirationLedgers: number;
   maxQuoteAmount: bigint;
-  /** Window in which the same (type, counter) counts as a duplicate press. */
+  /** Window in which the same (devAddr, type, counter) counts as a duplicate press. */
   dedupWindowMs: number;
+  /** A press that has not finished by then is answered with ERROR, so the queue never blocks. */
+  pressDeadlineMs: number;
+  /** Handle uplinks injected with TTN's simulate API (end-to-end tests). */
+  acceptSimulated: boolean;
   dryRun: boolean;
 }
 
@@ -67,10 +71,18 @@ export interface Outcome {
   dryRun: boolean;
 }
 
-interface CounterState {
+interface PressState {
   at: number;
   downlink?: Buffer;
 }
+
+/** Per-press context: the deadline flag and the amount known so far (for the deadline answer). */
+interface PressCtx {
+  expired: boolean;
+  amountMilli: number;
+}
+
+class DeadlineError extends Error {}
 
 const TELEMETRY_BYTES = 12;
 
@@ -83,8 +95,10 @@ export class Gateway {
   readonly #queue = new SerialQueue();
   /** Uplinks already seen (TTN uplink ID, else fCnt + payload): exact re-deliveries are dropped. */
   readonly #frames = new Map<string, number>();
-  /** (type, counter) of presses handled or in progress within the window: never paid twice. */
-  readonly #presses = new Map<string, CounterState>();
+  /** (devAddr, type, counter) of presses handled or in progress within the window: never paid twice. */
+  readonly #presses = new Map<string, PressState>();
+  /** Last fCnt per devAddr. A smaller fCnt means a new session (rejoin/reboot): the counter restarted. */
+  readonly #lastFCnt = new Map<string, number>();
 
   constructor(deps: GatewayDeps) {
     this.#d = deps;
@@ -93,13 +107,18 @@ export class Gateway {
 
   /**
    * Accepts one TTN uplink. Returns the outcome of a payment press (after it finished), or
-   * undefined when the uplink was ignored (other port, poll, duplicate, undecodable).
+   * undefined when the uplink was ignored (other port, poll, duplicate, undecodable, simulated).
    */
   handle(up: TtnUplink): Promise<Outcome | undefined> {
     const log = this.#d.log;
+    const s = this.#d.settings;
     this.#prune();
     if (up.fPort !== UPLINK_FPORT) {
       log.debug({ fPort: up.fPort, fCnt: up.fCnt }, "uplink on another port ignored");
+      return Promise.resolve(undefined);
+    }
+    if (up.simulated && !s.acceptSimulated) {
+      log.warn({ fCnt: up.fCnt }, "simulated uplink ignored (ACCEPT_SIMULATED is off)");
       return Promise.resolve(undefined);
     }
     let msg;
@@ -109,38 +128,50 @@ export class Gateway {
       log.warn({ fCnt: up.fCnt, payload: up.payload.toString("hex"), err: err instanceof PayloadError ? err.message : String(err) }, "undecodable uplink");
       return Promise.resolve(undefined);
     }
-    const frameKey = up.uplinkId ?? `${up.devAddr ?? "-"}/${up.fCnt}/${up.payload.toString("hex")}`;
+    const dev = up.devAddr ?? "-";
+    const frameKey = up.uplinkId ?? `${dev}/${up.fCnt}/${up.payload.toString("hex")}`;
     if (this.#frames.has(frameKey)) {
       log.info({ fCnt: up.fCnt, counter: msg.counter }, "duplicate uplink dropped");
       return Promise.resolve(undefined);
     }
     this.#frames.set(frameKey, this.#now());
 
+    const last = this.#lastFCnt.get(dev);
+    if (last !== undefined && up.fCnt < last) {
+      // New LoRaWAN session: the device rebooted or rejoined, so its press counter restarted.
+      log.warn({ fCnt: up.fCnt, lastFCnt: last }, "fCnt went backwards, forgetting answered presses");
+      for (const [k, st] of this.#presses) if (k.startsWith(`${dev}/`) && st.downlink) this.#presses.delete(k);
+    }
+    this.#lastFCnt.set(dev, up.fCnt);
+
     if (msg.type === 3) {
-      log.debug({ fCnt: up.fCnt, counter: msg.counter }, "poll ignored");
+      // The poll opens a receive window; re-queue the stored answer for that press, if any.
+      const answered = [this.#presses.get(`${dev}/1/${msg.counter}`), this.#presses.get(`${dev}/2/${msg.counter}`)]
+        .filter((p): p is PressState & { downlink: Buffer } => Boolean(p?.downlink))
+        .sort((a, b) => b.at - a.at)[0];
+      log.debug({ fCnt: up.fCnt, counter: msg.counter, answered: Boolean(answered) }, "poll");
+      if (answered && !s.dryRun) return this.#publish(answered.downlink, msg.counter).then(() => undefined);
       return Promise.resolve(undefined);
     }
 
-    // The firmware counter restarts at 1 after a reboot, so a (type, counter) pair is only a
-    // duplicate within the window.
-    const pressKey = `${msg.type}/${msg.counter}`;
+    const pressKey = `${dev}/${msg.type}/${msg.counter}`;
     const seen = this.#presses.get(pressKey);
     if (seen) {
       // Same press again within the window. Never pay twice; repeat the answer if there is one.
       log.warn({ fCnt: up.fCnt, counter: msg.counter, type: msg.type, answered: Boolean(seen.downlink) }, "press already handled, not paying again");
-      if (seen.downlink && !this.#d.settings.dryRun) this.#publish(seen.downlink, msg.counter);
+      if (seen.downlink && !s.dryRun) void this.#publish(seen.downlink, msg.counter);
       return Promise.resolve(undefined);
     }
-    const state: CounterState = { at: this.#now() };
+    const state: PressState = { at: this.#now() };
     this.#presses.set(pressKey, state); // set synchronously: a concurrent duplicate sees it
 
     log.info({ fCnt: up.fCnt, counter: msg.counter, type: msg.type, simulated: up.simulated }, msg.type === 1 ? "telemetry press" : "hacked-firmware press");
     return this.#queue.run(async () => {
-      const outcome = msg.type === 1 ? await this.#telemetry(msg, up) : await this.#hacked(msg);
+      const outcome = await this.#withDeadline(msg.type, msg.counter, (ctx) => (msg.type === 1 ? this.#telemetry(msg, up, ctx) : this.#hacked(msg, ctx)));
       const downlink = Buffer.from(outcome.downlink, "hex");
       state.downlink = downlink;
       const logFields = { counter: outcome.counter, type: outcome.type, result: outcome.result, text: RESULT_NAMES[outcome.result], reason: outcome.reason, amountMilli: outcome.amountMilli, txHash: outcome.txHash, downlink: outcome.downlink };
-      if (this.#d.settings.dryRun) {
+      if (s.dryRun) {
         log.info(logFields, "dry run: downlink not published");
       } else {
         log.info(logFields, "press handled");
@@ -150,20 +181,39 @@ export class Gateway {
     });
   }
 
-  async #publish(downlink: Buffer, counter: number): Promise<void> {
+  /**
+   * Runs one press with a deadline. On expiry the press is answered with ERROR at once; the late
+   * work checks `ctx.expired` before signing and before relaying, and its result is discarded.
+   */
+  async #withDeadline(type: 1 | 2, counter: number, work: (ctx: PressCtx) => Promise<Outcome>): Promise<Outcome> {
+    const ctx: PressCtx = { expired: false, amountMilli: 0 };
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<Outcome>((resolve) => {
+      timer = setTimeout(() => {
+        ctx.expired = true;
+        this.#d.log.error({ counter, deadlineMs: this.#d.settings.pressDeadlineMs }, "press deadline reached");
+        resolve(this.#outcome(type, counter, Result.Error, ctx.amountMilli, "deadline"));
+      }, this.#d.settings.pressDeadlineMs);
+    });
     try {
-      await this.#d.publish(downlink);
-      this.#d.log.info({ counter, downlink: downlink.toString("hex") }, "downlink queued");
-    } catch (err) {
-      this.#d.log.error({ counter, err: err instanceof Error ? err.message : String(err) }, "downlink publish failed");
+      return await Promise.race([work(ctx), deadline]);
+    } finally {
+      clearTimeout(timer);
     }
+  }
+
+  #publish(downlink: Buffer, counter: number): Promise<void> {
+    return this.#d.publish(downlink).then(
+      () => void this.#d.log.info({ counter, downlink: downlink.toString("hex") }, "downlink queued"),
+      (err) => void this.#d.log.error({ counter, err: err instanceof Error ? err.message : String(err) }, "downlink publish failed"),
+    );
   }
 
   #prune(): void {
     const cutoff = this.#now() - this.#d.settings.dedupWindowMs;
     for (const [k, at] of this.#frames) if (at <= cutoff) this.#frames.delete(k);
     // A press still in progress is kept whatever its age.
-    for (const [k, s] of this.#presses) if (s.at <= cutoff && s.downlink) this.#presses.delete(k);
+    for (const [k, st] of this.#presses) if (st.at <= cutoff && st.downlink) this.#presses.delete(k);
   }
 
   #outcome(type: 1 | 2, counter: number, result: ResultCode, amountMilli: number, reason: string, txHash?: string): Outcome {
@@ -171,15 +221,18 @@ export class Gateway {
     return { type, counter, result, amountMilli, reason, txHash, downlink, dryRun: this.#d.settings.dryRun };
   }
 
-  async #sign(entry: xdr.SorobanAuthorizationEntry): Promise<string> {
+  async #sign(entry: xdr.SorobanAuthorizationEntry, ctx: PressCtx): Promise<string> {
     const ledger = await this.#d.chain.latestLedger();
+    if (ctx.expired) throw new DeadlineError();
     const t0 = this.#now();
-    const signed = await this.#d.chain.signEntry(entry, this.#d.signer, ledger + this.#d.settings.expirationLedgers);
-    this.#d.log.info({ signer: this.#d.signer.kind, digest: signed.digest.toString("hex"), signMs: this.#now() - t0, validUntil: ledger + this.#d.settings.expirationLedgers }, "authorization signed");
+    const validUntil = ledger + this.#d.settings.expirationLedgers;
+    const signed = await this.#d.chain.signEntry(entry, this.#d.signer, validUntil);
+    this.#d.log.info({ signer: this.#d.signer.kind, digest: signed.digest.toString("hex"), signMs: this.#now() - t0, validUntil }, "authorization signed");
     return signed.entry.toXDR("base64");
   }
 
   #failure(type: 1 | 2, counter: number, amountMilli: number, err: unknown): Outcome {
+    if (err instanceof DeadlineError) return this.#outcome(type, counter, Result.Error, amountMilli, "deadline");
     if (err instanceof ChainError) {
       this.#d.log.warn({ counter, reason: err.reason, err: err.message }, "chain step failed");
       return this.#outcome(type, counter, err.result, amountMilli, err.reason);
@@ -190,9 +243,11 @@ export class Gateway {
     return this.#outcome(type, counter, Result.Error, amountMilli, reason);
   }
 
-  async #relay(type: 1 | 2, counter: number, amountMilli: number, req: RelayRequest): Promise<Outcome> {
+  async #relay(type: 1 | 2, counter: number, amountMilli: number, req: RelayRequest, ctx: PressCtx): Promise<Outcome> {
+    if (ctx.expired) throw new DeadlineError();
     if (this.#d.settings.dryRun) {
-      this.#d.log.info({ counter, invoiceId: req.invoiceId, record: req.record, authEntry: req.authEntry }, "dry run: relay skipped");
+      // The signed entry itself is not logged (the digest was logged at signing).
+      this.#d.log.info({ counter, invoiceId: req.invoiceId, fix: req.record?.fix }, "dry run: relay skipped");
       return this.#outcome(type, counter, Result.Error, amountMilli, "dry_run");
     }
     const t0 = this.#now();
@@ -203,11 +258,24 @@ export class Gateway {
       : this.#outcome(type, counter, r.result, amountMilli, r.reason, r.txHash);
   }
 
+  /** Record for the service. Coordinates outside ±90° / ±180° are sent as "no fix". */
+  #record(msg: TelemetryUplink, up: TtnUplink): RelayRecord {
+    const valid = Math.abs(msg.latE6) <= 90_000_000 && Math.abs(msg.lonE6) <= 180_000_000;
+    if (!valid) this.#d.log.warn({ counter: msg.counter }, "coordinates out of range, sent as no fix");
+    return {
+      ttnDeviceId: this.#d.settings.ttnDeviceId,
+      counter: msg.counter,
+      lat: valid ? e6(msg.latE6) : 0,
+      lon: valid ? e6(msg.lonE6) : 0,
+      fix: valid && msg.fix,
+      receivedAt: up.receivedAt,
+    };
+  }
+
   /** Type 1: quote → preflight → recording simulation → sign → relay with invoice and record. */
-  async #telemetry(msg: TelemetryUplink, up: TtnUplink): Promise<Outcome> {
+  async #telemetry(msg: TelemetryUplink, up: TtnUplink, ctx: PressCtx): Promise<Outcome> {
     const s = this.#d.settings;
     const log = this.#d.log;
-    let amountMilli = 0;
     try {
       const q = await this.#d.service.quote(s.wallet, "telemetry", TELEMETRY_BYTES);
       if (!q.ok) {
@@ -215,7 +283,7 @@ export class Gateway {
         return this.#outcome(1, msg.counter, Result.Error, 0, `quote_${q.error}`);
       }
       const quote = q.quote;
-      amountMilli = baseToMilli(quote.amount);
+      ctx.amountMilli = baseToMilli(quote.amount);
       log.info({ counter: msg.counter, invoiceId: quote.invoiceId, payTo: quote.payTo, amount: quote.amount.toString(), expiresAt: quote.expiresAt.toISOString() }, "quote received");
       const bad =
         quote.token !== s.token ? "quote_wrong_token"
@@ -226,29 +294,21 @@ export class Gateway {
         : undefined;
       if (bad) {
         log.warn({ counter: msg.counter, reason: bad }, "quote refused");
-        return this.#outcome(1, msg.counter, Result.Error, amountMilli, bad);
+        return this.#outcome(1, msg.counter, Result.Error, ctx.amountMilli, bad);
       }
 
       const pre = await this.#d.chain.preflight(quote.payTo, quote.amount);
       if (!pre.ok) {
         log.warn({ counter: msg.counter, result: pre.result, reason: pre.reason }, "preflight rejected, not signing");
-        return this.#outcome(1, msg.counter, pre.result, amountMilli, pre.reason);
+        return this.#outcome(1, msg.counter, pre.result, ctx.amountMilli, pre.reason);
       }
       log.info({ counter: msg.counter, dailyLeft: pre.remaining.toString() }, "preflight ok");
 
       const entry = await this.#d.chain.simulatedEntry(quote.payTo, quote.amount);
-      const authEntry = await this.#sign(entry);
-      const record: RelayRecord = {
-        ttnDeviceId: s.ttnDeviceId,
-        counter: msg.counter,
-        lat: e6(msg.latE6),
-        lon: e6(msg.lonE6),
-        fix: msg.fix,
-        receivedAt: up.receivedAt,
-      };
-      return await this.#relay(1, msg.counter, amountMilli, { authEntry, invoiceId: quote.invoiceId, record });
+      const authEntry = await this.#sign(entry, ctx);
+      return await this.#relay(1, msg.counter, ctx.amountMilli, { authEntry, invoiceId: quote.invoiceId, record: this.#record(msg, up) }, ctx);
     } catch (err) {
-      return this.#failure(1, msg.counter, amountMilli, err);
+      return this.#failure(1, msg.counter, ctx.amountMilli, err);
     }
   }
 
@@ -256,14 +316,15 @@ export class Gateway {
    * Type 2, simulated compromised firmware: sign a transfer of amount × 10^4 base units to the
    * attacker without preflight or simulation, relay without invoice. Only the chain stops it.
    */
-  async #hacked(msg: HackedUplink): Promise<Outcome> {
+  async #hacked(msg: HackedUplink, ctx: PressCtx): Promise<Outcome> {
     const s = this.#d.settings;
+    ctx.amountMilli = msg.amountMilli;
     try {
       const amount = milliToBase(msg.amountMilli);
       this.#d.log.warn({ counter: msg.counter, to: s.attacker, amount: amount.toString() }, "hacked-firmware demo: signing a payment to a non-allowed payee");
       const entry = this.#d.chain.localEntry(s.attacker, amount);
-      const authEntry = await this.#sign(entry);
-      return await this.#relay(2, msg.counter, msg.amountMilli, { authEntry });
+      const authEntry = await this.#sign(entry, ctx);
+      return await this.#relay(2, msg.counter, msg.amountMilli, { authEntry }, ctx);
     } catch (err) {
       return this.#failure(2, msg.counter, msg.amountMilli, err);
     }

@@ -97,6 +97,8 @@ const SignOut = z.object({
   selfVerified: z.literal(true),
 });
 
+const PubkeyOut = z.object({ ok: z.literal(true), publicKey: z.string().regex(/^[0-9A-Fa-f]{130}$/) });
+
 export interface ExecResult {
   code: number;
   stdout: string;
@@ -149,6 +151,24 @@ export class ChipSigner implements Signer {
   sign(digest: Uint8Array): Promise<Buffer> {
     const hex = checkDigest(digest);
     return this.#queue.run(() => this.#signOnce(hex, digest));
+  }
+
+  /** Startup check: `stebritra-hw pubkey` must report the configured key. */
+  checkPublicKey(): Promise<void> {
+    return this.#queue.run(async () => {
+      const args = ["pubkey", ...(this.#opts.slot === undefined ? [] : ["--slot", String(this.#opts.slot)])];
+      const out = await this.#exec(this.#opts.binary, args, this.#opts.timeoutMs);
+      if (out.timedOut) throw new SignerError("hw_timeout", `stebritra-hw pubkey timed out after ${this.#opts.timeoutMs} ms`);
+      let data: unknown;
+      try {
+        data = JSON.parse(out.stdout.trim().split("\n").pop() ?? "");
+      } catch {
+        throw new SignerError("hw_bad_output", `stebritra-hw pubkey: unparseable output (exit ${out.code})`);
+      }
+      const p = PubkeyOut.safeParse(data);
+      if (out.code !== 0 || !p.success) throw new SignerError("hw_failed", `stebritra-hw pubkey failed (exit ${out.code})`);
+      if (p.data.publicKey.toLowerCase() !== this.publicKey.toString("hex")) throw new SignerError("hw_wrong_key", "chip key differs from DEVICE_PUBLIC_KEY");
+    });
   }
 
   async #signOnce(hex: string, digest: Uint8Array): Promise<Buffer> {

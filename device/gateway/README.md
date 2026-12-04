@@ -18,17 +18,24 @@ typechecks.
 |---|---|
 | 1 telemetry | `POST /v1/data/quote` → checks the quote (token = `USDC_SAC`, amount ≤ `MAX_QUOTE_AMOUNT`, not expired) → wallet `preflight(payTo, amount)` by simulation (a rejection goes to the downlink, nothing is signed) → recording simulation of `transfer(wallet, payTo, amount)`; the returned auth entry must match the expected transfer exactly → chip signs → `POST /v1/relay` with the invoice and the record |
 | 2 "hacked firmware" | builds `transfer(wallet, ATTACKER_ACCOUNT, amount × 10^4)` locally, no preflight or simulation → chip signs → relay without invoice. The wallet contract rejects it. |
-| 3 poll | ignored (it only opens receive windows) |
+| 3 poll | no payment; if that counter already has an answer, it is queued again (the poll opens a receive window) |
 
 Every type 1/2 press ends with an 11-byte FPort 11 downlink on `…/down/replace`, priority HIGH,
 unconfirmed. Result codes are listed in `lora-payload.md`.
 
 Duplicates:
 - An exact TTN re-delivery (same `as:up:` correlation ID) is dropped.
-- The same (type, counter) within `DEDUP_WINDOW_SEC` (10 min) is never paid twice. The gateway sends
-  the stored answer again. The firmware counter restarts at 1 after a reboot, so the window is short.
+- The same (devAddr, type, counter) within `DEDUP_WINDOW_SEC` (10 min) is never paid twice. The
+  gateway sends the stored answer again. The firmware counter restarts at 1 after a reboot. So when
+  fCnt goes backwards (new session), the answered presses are forgotten.
 - Presses are handled one at a time. Chip signing is serialized as well, because the I2C bus is
   shared with the PMIC. After a transient chip error (exit 3/4) there is one retry, after 1 s.
+- Each press has a deadline (`PRESS_DEADLINE_MS`, 60 s). At the deadline the device gets `ERROR`.
+  After that the press never signs or relays, so the queue cannot block.
+- Uplinks from TTN's simulate API (`simulated: true`) are ignored unless `ACCEPT_SIMULATED=1`.
+- Coordinates outside ±90° / ±180° are sent to the service as "no fix".
+- `latestLedger` may not go backwards or jump more than 1000 ledgers (plus 1 per 4 s since the last
+  value). Signature expirations are based on it.
 
 Relay answers: 200 → result 0. 422 → the result code it carries. 409 `invoice_paid` with a `txHash`
 → paid. Every other error (400, 404 `unknown_wallet`/`unknown_invoice`, 409 `invoice_expired`/
@@ -62,7 +69,7 @@ Known limits:
 | `TTN_DEVICE_ID` | `heltec-ab02s` | |
 | `TTN_API_KEY` | required | MQTT password; never logged |
 | `SERVICE_URL` | `https://app.stebritra.com/api` | `SERVICE_TIMEOUT_MS` 10 s, `RELAY_TIMEOUT_MS` 45 s |
-| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | `NETWORK_PASSPHRASE` = testnet |
+| `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | `NETWORK_PASSPHRASE` = testnet; `RPC_TIMEOUT_MS` 15000 |
 | `WALLET_ID`, `USDC_SAC` | required | C-addresses |
 | `ATTACKER_ACCOUNT` | required | G-address that is not on the payee list (type 2); demo: `GAKGD3B5…T4IFTLM` |
 | `SIM_SOURCE_ACCOUNT` | relayer `GAEPX4JT…V6RHTWB` | public key of any funded account; used only as the source of simulations |
@@ -72,10 +79,17 @@ Known limits:
 | `DEVICE_PUBLIC_KEY` | required | SEC1 hex. Every chip signature, and the wallet's `key()` at startup, must match it. |
 | `HW_BIN`, `HW_SLOT`, `HW_TIMEOUT_MS` | `/opt/stebritra/bin/stebritra-hw`, CLI default, 10000 | |
 | `DEDUP_WINDOW_SEC` | 600 | |
+| `PRESS_DEADLINE_MS` | 60000 | |
+| `ACCEPT_SIMULATED` | `0` | `1` for end-to-end tests through TTN's simulate API |
 | `LOG_LEVEL` | `info` | pino JSON logs |
 
-At startup the daemon reads the wallet's `key()` and stops if it is a different key. A revoked key
-(None) only causes a warning, so that the demo can show `KEY REVOKED`.
+At startup the daemon refuses to run unless:
+1. `stebritra-hw pubkey` reports `DEVICE_PUBLIC_KEY` (chip signer only);
+2. the wallet's `key()` is that key;
+3. `preflight(ATTACKER_ACCOUNT, 1)` returns `PayeeNotAllowed`.
+
+A revoked key only causes a warning, so the demo can show `KEY REVOKED`. RPC errors at startup are
+fatal; systemd restarts the daemon after 10 s.
 
 ## Run and test
 

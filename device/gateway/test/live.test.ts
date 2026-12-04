@@ -91,7 +91,7 @@ test("live testnet: type 1 pays, preflight rejects over limit, type 2 is rejecte
   };
   const published: Buffer[] = [];
   const gw = new Gateway({
-    settings: { ttnDeviceId: "heltec-ab02s", wallet, token, attacker: attacker.publicKey(), expirationLedgers: 60, maxQuoteAmount: 100_000_000n, dedupWindowMs: 600_000, dryRun: false },
+    settings: { ttnDeviceId: "heltec-ab02s", wallet, token, attacker: attacker.publicKey(), expirationLedgers: 60, maxQuoteAmount: 100_000_000n, dedupWindowMs: 600_000, pressDeadlineMs: 120_000, acceptSimulated: true, dryRun: false },
     chain,
     signer,
     service,

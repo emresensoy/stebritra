@@ -34,6 +34,7 @@ const EnvSchema = z.object({
    * works; the gateway holds no XLM. Defaults to the Stebritra relayer account.
    */
   SIM_SOURCE_ACCOUNT: accountId.default("GAEPX4JTCCF4HNBWWTMCE57NE5YLKRKFW5OMBZ3QGKX7BREMWV6RHTWB"),
+  RPC_TIMEOUT_MS: int(1000, 60_000, 15_000),
   /** Signature expiration = latest ledger + this. The relay accepts at most +120. */
   AUTH_EXPIRATION_LEDGERS: int(10, 120, 60),
   /** Largest quote the gateway accepts without operator action, USDC base units (default 1 USDC). */
@@ -59,6 +60,10 @@ const EnvSchema = z.object({
    * again (seconds, default 10 min). The firmware counter restarts at 1 after a reboot.
    */
   DEDUP_WINDOW_SEC: int(60, 86400, 600),
+  /** A press not finished by then is answered with ERROR (never signs or relays after it). */
+  PRESS_DEADLINE_MS: int(10_000, 300_000, 60_000),
+  /** "1": handle uplinks injected with TTN's simulate API (end-to-end tests). */
+  ACCEPT_SIMULATED: z.enum(["0", "1"]).default("0").transform((v) => v === "1"),
 
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).default("info"),
 });

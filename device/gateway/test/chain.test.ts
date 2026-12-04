@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { Keypair, nativeToScVal, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
-import { Chain, ChainError, contractErrorCode, mapPreflightError, mapTransferSimError, type RpcLike } from "../src/chain.ts";
+import { Chain, ChainError, maxLedgerAdvance, contractErrorCode, mapPreflightError, mapTransferSimError, type RpcLike } from "../src/chain.ts";
 import { Result } from "../src/payload.ts";
 import { SoftwareSigner, verifyDigest } from "../src/signer.ts";
 
@@ -154,4 +154,25 @@ test("walletKey: P256 key, revoked (None), RPC error", async () => {
 test("latestLedger wraps RPC errors", async () => {
   const rpc: RpcLike = { simulateTransaction: async () => ({}) as Sim, getLatestLedger: async () => { throw new Error("down"); } };
   await assert.rejects(new Chain(cfg, rpc).latestLedger(), (e: unknown) => e instanceof ChainError && e.reason === "rpc_unavailable");
+});
+
+
+test("latestLedger: rejects a backward move or an implausible jump", async () => {
+  let seq = 1000;
+  let now = 0;
+  const rpc: RpcLike = { simulateTransaction: async () => ({}) as Sim, getLatestLedger: async () => ({ sequence: seq }) };
+  const chain = new Chain(cfg, rpc, () => now);
+  assert.equal(await chain.latestLedger(), 1000);
+  seq = 999;
+  await assert.rejects(chain.latestLedger(), (e: unknown) => e instanceof ChainError && e.reason === "rpc_bad_ledger");
+  seq = 1000 + 1001;
+  await assert.rejects(chain.latestLedger(), /not plausible/);
+  seq = 1000 + 1000;
+  assert.equal(await chain.latestLedger(), 2000);
+  now += 86_400_000; // a quiet day: ~17k ledgers later is fine
+  seq = 2000 + 17_280;
+  assert.equal(await chain.latestLedger(), 19_280);
+  seq = 0;
+  await assert.rejects(chain.latestLedger(), /invalid ledger/);
+  assert.equal(maxLedgerAdvance(-5), 1000);
 });

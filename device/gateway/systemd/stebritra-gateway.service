@@ -27,7 +27,8 @@ NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=/run/lock/stebritra-hw.lock
+# The stebritra-hw lock file lives in /run/lock ("-": ignored if missing).
+ReadWritePaths=-/run/lock
 DevicePolicy=closed
 DeviceAllow=/dev/i2c-1 rw
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX

@@ -25,6 +25,8 @@ const settings: GatewaySettings = {
   expirationLedgers: 60,
   maxQuoteAmount: 10_000_000n,
   dedupWindowMs: 600_000,
+  pressDeadlineMs: 60_000,
+  acceptSimulated: false,
   dryRun: false,
 };
 
@@ -39,6 +41,10 @@ interface Opts {
   publishFails?: boolean;
   dryRun?: boolean;
   now?: () => number;
+  pressDeadlineMs?: number;
+  acceptSimulated?: boolean;
+  latestLedger?: () => Promise<number>;
+  logLines?: string[];
 }
 
 function quoteOk(over: Partial<{ amount: bigint; token: string; expiresAt: Date; payTo: string }> = {}): QuoteResult {
@@ -65,7 +71,7 @@ function setup(o: Opts = {}) {
       return real.localEntry(to, amount);
     },
     async latestLedger() {
-      return 1000;
+      return o.latestLedger ? o.latestLedger() : 1000;
     },
     signEntry(entry, signer, until) {
       calls.push(`sign ${until}`);
@@ -86,7 +92,7 @@ function setup(o: Opts = {}) {
   };
   const signer = o.signer ?? new SoftwareSigner(randomBytes(32));
   const gw = new Gateway({
-    settings: { ...settings, dryRun: o.dryRun ?? false },
+    settings: { ...settings, dryRun: o.dryRun ?? false, pressDeadlineMs: o.pressDeadlineMs ?? 60_000, acceptSimulated: o.acceptSimulated ?? false },
     chain,
     signer,
     service,
@@ -94,7 +100,7 @@ function setup(o: Opts = {}) {
       if (o.publishFails) throw new Error("mqtt offline");
       published.push(p);
     },
-    log,
+    log: o.logLines ? pino({ level: "debug" }, { write: (l: string) => void o.logLines!.push(l) }) : log,
     now: o.now,
   });
   return { gw, calls, relays, published, signer };
@@ -306,4 +312,76 @@ test("a failed downlink publish is logged, not thrown", async () => {
   const s = setup({ publishFails: true });
   const out = (await s.gw.handle(uplink(T1)))!;
   assert.equal(out.result, Result.Paid);
+});
+
+
+test("simulated uplinks are ignored unless acceptSimulated", async () => {
+  const s = setup();
+  assert.equal(await s.gw.handle(uplink(T1, { simulated: true })), undefined);
+  assert.deepEqual(s.calls, []);
+  const t = setup({ acceptSimulated: true });
+  assert.equal((await t.gw.handle(uplink(T1, { simulated: true })))!.result, Result.Paid);
+});
+
+test("de-dup: fCnt going backwards (reboot/rejoin) forgets answered presses", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1, { fCnt: 50 }));
+  await s.gw.handle(uplink(T1, { fCnt: 51 }));
+  assert.equal(s.relays.length, 1);
+  await s.gw.handle(uplink(T1, { fCnt: 1 })); // new session, counter restarted
+  assert.equal(s.relays.length, 2);
+});
+
+test("de-dup: the key includes devAddr", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1, { devAddr: "260B0001" }));
+  await s.gw.handle(uplink(T1, { devAddr: "260B0002" }));
+  assert.equal(s.relays.length, 2);
+});
+
+test("poll for an answered press re-publishes its downlink; unknown counter does nothing", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1));
+  assert.equal(s.published.length, 1);
+  await s.gw.handle(uplink("03 0011"));
+  assert.equal(s.published.length, 2);
+  assert.deepEqual(s.published[1], s.published[0]);
+  await s.gw.handle(uplink("03 0099"));
+  assert.equal(s.published.length, 2);
+  assert.equal(s.relays.length, 1);
+});
+
+test("deadline: a hanging relay is answered with ERROR and the queue moves on", async () => {
+  const s = setup({ pressDeadlineMs: 50, relay: (req) => (req.invoiceId ? new Promise(() => {}) : Promise.resolve({ ok: true, status: 200, result: 0, txHash, ledger: 1 })) });
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.equal(out.result, Result.Error);
+  assert.equal(out.reason, "deadline");
+  assert.deepEqual(decodeDownlink(s.published[0]!), { result: 6, counter: 17, amountMilli: 50, txPrefix: "00000000" });
+  assert.equal((await s.gw.handle(uplink(T2)))!.result, Result.Paid);
+});
+
+test("deadline: work that is still running never signs or relays afterwards", async () => {
+  let release!: (n: number) => void;
+  const s = setup({ pressDeadlineMs: 30, latestLedger: () => new Promise<number>((r) => (release = r)) });
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.equal(out.reason, "deadline");
+  release(1000);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!s.calls.some((c) => c.startsWith("sign") || c === "relay"));
+});
+
+test("type 1: coordinates out of range are sent as no fix", async () => {
+  const s = setup();
+  await s.gw.handle(uplink("01 0011 7FFFFFFF 00000000 01"));
+  assert.deepEqual({ lat: s.relays[0]!.record!.lat, lon: s.relays[0]!.record!.lon, fix: s.relays[0]!.record!.fix }, { lat: 0, lon: 0, fix: false });
+});
+
+test("dry run logs the digest but never the signed entry", async () => {
+  const lines: string[] = [];
+  const s = setup({ dryRun: true, logLines: lines });
+  await s.gw.handle(uplink(T1));
+  const all = lines.join("\n");
+  assert.match(all, /"digest":"[0-9a-f]{64}"/);
+  assert.doesNotMatch(all, /authEntry/);
+  assert.doesNotMatch(all, /12\.345678/);
 });

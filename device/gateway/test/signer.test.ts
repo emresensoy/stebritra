@@ -172,3 +172,15 @@ test("SerialQueue runs in order", async () => {
   })));
   assert.deepEqual(order, [0, 1, 2]);
 });
+
+
+test("ChipSigner.checkPublicKey: runs `pubkey` and requires the configured key", async () => {
+  const ok = fakeExec(() => ({ code: 0, stdout: JSON.stringify({ ok: true, command: "pubkey", slot: 1, publicKey: pubHex.toUpperCase() }), timedOut: false }));
+  await new ChipSigner({ binary: "x", slot: 1, timeoutMs: 1000, publicKeyHex: pubHex, exec: ok.exec }).checkPublicKey();
+  assert.deepEqual(ok.calls[0], ["pubkey", "--slot", "1"]);
+  const other = Buffer.from(p256.getPublicKey(randomBytes(32), false)).toString("hex");
+  const bad = fakeExec(() => ({ code: 0, stdout: JSON.stringify({ ok: true, publicKey: other }), timedOut: false }));
+  await assert.rejects(new ChipSigner({ binary: "x", timeoutMs: 1000, publicKeyHex: pubHex, exec: bad.exec }).checkPublicKey(), /differs/);
+  const fail = fakeExec(() => ({ code: 3, stdout: '{"ok":false}', timedOut: false }));
+  await assert.rejects(new ChipSigner({ binary: "x", timeoutMs: 1000, publicKeyHex: pubHex, exec: fail.exec }).checkPublicKey(), /exit 3/);
+});

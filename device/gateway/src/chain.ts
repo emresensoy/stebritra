@@ -33,6 +33,13 @@ export interface ChainConfig {
   simSource: string;
   /** Signature expiration offset from the latest ledger (relay accepts ≤ 120). */
   expirationLedgers: number;
+  /** Per-request RPC timeout (default 15 s). */
+  rpcTimeoutMs?: number;
+}
+
+/** Largest believable ledger advance: 1000 + one ledger per 4 s elapsed (ledgers close every ~5 s). */
+export function maxLedgerAdvance(elapsedMs: number): number {
+  return 1000 + Math.ceil(Math.max(0, elapsedMs) / 4000);
 }
 
 export class ChainError extends Error {
@@ -99,10 +106,13 @@ export interface PreflightRejected {
 export class Chain {
   readonly cfg: ChainConfig;
   readonly #rpc: RpcLike;
+  readonly #now: () => number;
+  #lastLedger: { sequence: number; at: number } | undefined;
 
-  constructor(cfg: ChainConfig, server?: RpcLike) {
+  constructor(cfg: ChainConfig, server?: RpcLike, now: () => number = Date.now) {
     this.cfg = cfg;
-    this.#rpc = server ?? new rpc.Server(cfg.rpcUrl, { allowHttp: cfg.rpcUrl.startsWith("http://") });
+    this.#now = now;
+    this.#rpc = server ?? new rpc.Server(cfg.rpcUrl, { allowHttp: cfg.rpcUrl.startsWith("http://"), timeout: cfg.rpcTimeoutMs ?? 15_000 });
   }
 
   #tx(op: xdr.Operation) {
@@ -198,12 +208,25 @@ export class Chain {
     if (entry.toXDR("base64") !== expected.toXDR("base64")) throw new ChainError(Result.Error, "unexpected_auth", "auth entry differs from the expected transfer");
   }
 
+  /**
+   * Latest ledger, sanity-checked against the last value seen: it may not go backwards or jump
+   * further than maxLedgerAdvance(elapsed). The expiration of every signature is based on it.
+   */
   async latestLedger(): Promise<number> {
+    let sequence: number;
     try {
-      return (await this.#rpc.getLatestLedger()).sequence;
+      sequence = (await this.#rpc.getLatestLedger()).sequence;
     } catch (err) {
       throw new ChainError(Result.Error, "rpc_unavailable", `getLatestLedger failed: ${err instanceof Error ? err.message : String(err)}`);
     }
+    const now = this.#now();
+    if (!Number.isSafeInteger(sequence) || sequence <= 0) throw new ChainError(Result.Error, "rpc_bad_ledger", `invalid ledger ${sequence}`);
+    const last = this.#lastLedger;
+    if (last && (sequence < last.sequence || sequence - last.sequence > maxLedgerAdvance(now - last.at))) {
+      throw new ChainError(Result.Error, "rpc_bad_ledger", `ledger ${sequence} not plausible after ${last.sequence}`);
+    }
+    this.#lastLedger = { sequence, at: now };
+    return sequence;
   }
 
   /**
