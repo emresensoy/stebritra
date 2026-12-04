@@ -201,5 +201,6 @@ The `lat`/`lon` fields are rounded to 2 decimals.
    `publicKey` = the wallet and a callback that signs with the chip. The service accepts the
    resulting `address` credentials. `apps/api/test/datahub.live.e2e-spec.ts` (`handBuiltEntry`)
    shows how.
-4. Publish the downlink on `v3/wl55-buton@ttn/devices/heltec-ab02s/down/push` (FPort 11,
-   `priority: HIGH`, unconfirmed). Use replace semantics so that only the latest answer is queued.
+4. Publish the downlink on `v3/wl55-buton@ttn/devices/heltec-ab02s/down/replace` (FPort 11,
+   `priority: HIGH`, unconfirmed), so that only the latest answer is queued. On a type 3 poll whose
+   counter already has an answer, publish that answer again (a lost downlink is not retried otherwise).
