@@ -21,7 +21,8 @@ Testnet only. Not audited.
 ## 2. Payment flow (one sensor reading)
 
 1. The sensor sends a reading over LoRa (FPort 10, `docs/protocol/lora-payload.md`). TTN delivers it
-   to the gateway daemon over MQTT.
+   to the gateway daemon over MQTT. Several gateways can serve one sensor: each daemon gets the same
+   uplink, and only the gateway that received it with the strongest signal pays, from its own wallet.
 2. The gateway asks the data hub for a quote (`POST /v1/data/quote`): invoice id, payee, USDC token,
    amount, 5-minute expiry. It refuses quotes over its own maximum or for another token.
 3. The gateway calls the wallet's `preflight(payee, amount)` by simulation. If the policy would

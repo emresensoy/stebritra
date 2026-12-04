@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import pino from "pino";
 import { Keypair, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import { Chain, ChainError, type PreflightOk, type PreflightRejected, type RpcLike } from "../src/chain.ts";
@@ -8,7 +9,7 @@ import { Gateway, type ChainLike, type GatewaySettings, type ServiceLike } from 
 import { decodeDownlink, Result } from "../src/payload.ts";
 import { declinedDigest, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRequest, type RelayResult } from "../src/service.ts";
 import { SoftwareSigner, verifyDigest, type Signer } from "../src/signer.ts";
-import type { TtnUplink } from "../src/ttn.ts";
+import { parseUplink, type TtnUplink } from "../src/ttn.ts";
 
 const log = pino({ level: "silent" });
 const wallet = StrKey.encodeContract(randomBytes(32));
@@ -46,6 +47,7 @@ interface Opts {
   latestLedger?: () => Promise<number>;
   logLines?: string[];
   declined?: DeclinedResult | (() => Promise<DeclinedResult>);
+  fleet?: GatewaySettings["fleet"];
 }
 
 function quoteOk(over: Partial<{ amount: bigint; token: string; expiresAt: Date; payTo: string }> = {}): QuoteResult {
@@ -103,7 +105,7 @@ function setup(o: Opts = {}) {
   };
   const signer = o.signer ?? new SoftwareSigner(randomBytes(32));
   const gw = new Gateway({
-    settings: { ...settings, dryRun: o.dryRun ?? false, pressDeadlineMs: o.pressDeadlineMs ?? 60_000, acceptSimulated: o.acceptSimulated ?? false },
+    settings: { ...settings, dryRun: o.dryRun ?? false, pressDeadlineMs: o.pressDeadlineMs ?? 60_000, acceptSimulated: o.acceptSimulated ?? false, fleet: o.fleet },
     chain,
     signer,
     service,
@@ -115,7 +117,7 @@ function setup(o: Opts = {}) {
     log: o.logLines ? pino({ level: "debug" }, { write: (l: string) => void o.logLines!.push(l) }) : log,
     now: o.now,
   });
-  return { gw, calls, relays, published, signer, reports, events };
+  return { gw, calls, relays, published, signer, reports, events, logLines: o.logLines ?? [] };
 }
 
 let fcnt = 100;
@@ -130,6 +132,7 @@ function uplink(hex: string, over: Partial<TtnUplink> = {}): TtnUplink {
     payload: Buffer.from(hex.replace(/\s+/g, ""), "hex"),
     receivedAt: "2026-12-04T11:40:54.528Z",
     simulated: false,
+    rxMetadata: [],
     ...over,
   };
 }
@@ -530,4 +533,164 @@ test("dry run logs the digest but never the signed entry", async () => {
   assert.match(all, /"digest":"[0-9a-f]{64}"/);
   assert.doesNotMatch(all, /authEntry/);
   assert.doesNotMatch(all, /12\.345678/);
+});
+
+// --- Fleet mode: two gateways, one sensor, one payment per press ---
+
+const GW_ONE = "emre-gateway-one";
+const GW_THREE = "emre-gateway-ucuncu";
+const members = [GW_ONE, GW_THREE];
+/** Two daemons (each with its own fakes) subscribed to the same TTN device. */
+function fleetPair(o: Opts = {}) {
+  const one = setup({ ...o, fleet: { self: GW_ONE, members }, logLines: [] });
+  const three = setup({ ...o, fleet: { self: GW_THREE, members }, logLines: [] });
+  return { one, three, logsOne: () => one.logLines, logsThree: () => three.logLines };
+}
+/** The same MQTT message reaches both daemons. */
+async function both(p: ReturnType<typeof fleetPair>, up: TtnUplink) {
+  const r = await Promise.all([p.one.gw.handle({ ...up }), p.three.gw.handle({ ...up })]);
+  await new Promise((res) => setImmediate(res));
+  return r;
+}
+const rxBoth = (one: number, three: number) => [
+  { gatewayId: GW_ONE, rssi: one, snr: 5 },
+  { gatewayId: GW_THREE, rssi: three, snr: 5 },
+];
+
+test("fleet: two gateways, same telemetry press → only the strongest receiver quotes, pays and answers", async () => {
+  const p = fleetPair();
+  const [a, b] = await both(p, uplink(T1, { rxMetadata: rxBoth(-80, -60) }));
+  assert.equal(a, undefined);
+  assert.equal(b!.result, Result.Paid);
+  assert.deepEqual(p.one.calls, []);
+  assert.deepEqual(p.one.published, []);
+  assert.equal(p.three.calls.filter((c) => c.startsWith("quote")).length, 1);
+  assert.equal(p.three.relays.length, 1);
+  assert.equal(p.three.published.length, 1);
+
+  const decision = (lines: string[]) => lines.map((l) => JSON.parse(l)).find((l) => l.msg === "fleet arbitration");
+  const d1 = decision(p.logsOne());
+  assert.equal(d1.level, 30); // info
+  assert.deepEqual({ counter: d1.counter, decision: d1.decision, winner: d1.winner }, { counter: 17, decision: "other", winner: GW_THREE });
+  assert.deepEqual(d1.fleet, [{ gatewayId: GW_THREE, rssi: -60, snr: 5 }, { gatewayId: GW_ONE, rssi: -80, snr: 5 }]);
+  assert.equal(decision(p.logsThree()).decision, "mine");
+});
+
+test("fleet: the non-winner stays silent on the following polls; the winner re-sends its answer", async () => {
+  const p = fleetPair();
+  await both(p, uplink(T1, { rxMetadata: rxBoth(-60, -80) }));
+  // Polls may be received best by the other gateway: it still has no answer to send.
+  await both(p, uplink("03 0011", { rxMetadata: rxBoth(-90, -50) }));
+  await both(p, uplink("03 0011", { rxMetadata: [] }));
+  assert.equal(p.one.published.length, 3);
+  assert.deepEqual(p.one.published[2], p.one.published[0]);
+  assert.deepEqual(p.three.published, []);
+  assert.deepEqual(p.three.calls, []);
+  assert.equal(p.one.relays.length, 1);
+});
+
+test("fleet: hacked-firmware press is signed and relayed by one gateway only", async () => {
+  const p = fleetPair();
+  await both(p, uplink(T2, { rxMetadata: rxBoth(-70, -70) })); // full tie: the smaller id wins
+  assert.ok(p.one.calls.some((c) => c.startsWith("sign")));
+  assert.equal(p.one.relays.length, 1);
+  assert.equal(p.one.published.length, 1);
+  assert.deepEqual(p.three.calls, []);
+  assert.deepEqual(p.three.relays, []);
+  assert.deepEqual(p.three.published, []);
+});
+
+test("fleet: a preflight refusal is reported by the winner only", async () => {
+  const p = fleetPair({ preflight: { ok: false, result: Result.OverDailyLimit, reason: "OverDailyLimit" } });
+  await both(p, uplink(T1, { rxMetadata: rxBoth(-80, -60) }));
+  await new Promise((res) => setImmediate(res));
+  assert.equal(p.three.reports.length, 1);
+  assert.deepEqual(p.one.reports, []);
+  assert.deepEqual(p.one.events, []);
+});
+
+test("fleet: a press this gateway did not receive, or no fleet gateway received, is not handled", async () => {
+  const p = fleetPair();
+  await both(p, uplink(T1, { rxMetadata: [{ gatewayId: GW_THREE, rssi: -119, snr: -12 }] }));
+  assert.deepEqual(p.one.calls, []);
+  assert.equal(p.three.relays.length, 1);
+  assert.equal(JSON.parse(p.logsOne().find((l) => l.includes("fleet arbitration"))!).decision, "not_received");
+
+  // Only a foreign gateway (or Packet Broker) received it: no SteBriTra gateway pays.
+  const q = fleetPair();
+  const [a, b] = await both(q, uplink(T1, { rxMetadata: [{ gatewayId: "someone-elses-gw", rssi: -40, snr: 9 }] }));
+  assert.equal(a, undefined);
+  assert.equal(b, undefined);
+  assert.deepEqual([...q.one.calls, ...q.three.calls], []);
+  assert.deepEqual([...q.one.published, ...q.three.published], []);
+});
+
+test("fleet: a later frame of the same press is not re-arbitrated (no second payment anywhere)", async () => {
+  const p = fleetPair();
+  const first = uplink(T1, { rxMetadata: rxBoth(-80, -60) });
+  await both(p, first);
+  await both(p, first); // exact TTN re-delivery
+  // Same press, new frame, and now gateway one hears it better: it must still stay out.
+  await both(p, uplink(T1, { rxMetadata: rxBoth(-50, -90) }));
+  assert.deepEqual(p.one.calls, []);
+  assert.deepEqual(p.one.published, []);
+  assert.equal(p.three.relays.length, 1);
+  assert.equal(p.three.published.length, 2); // the answer repeated once, not paid again
+});
+
+test("fleet: a press left to another gateway is forgotten after the window like an answered one", async () => {
+  let now = 1_000_000;
+  const p = fleetPair({ now: () => now });
+  await both(p, uplink(T1, { rxMetadata: rxBoth(-80, -60) }));
+  now += 601_000; // device rebooted, counter restarted, new arbitration
+  await both(p, uplink(T1, { rxMetadata: rxBoth(-50, -90) }));
+  assert.equal(p.one.relays.length, 1);
+  assert.equal(p.three.relays.length, 1);
+});
+
+test("fleet: fCnt going backwards forgets presses left to another gateway", async () => {
+  const p = fleetPair();
+  await both(p, uplink(T1, { fCnt: 50, rxMetadata: rxBoth(-80, -60) }));
+  await both(p, uplink(T1, { fCnt: 1, rxMetadata: rxBoth(-50, -90) })); // new session, counter restarted
+  assert.equal(p.one.relays.length, 1);
+  assert.equal(p.three.relays.length, 1);
+});
+
+test("fleet: simulated presses bypass arbitration (no real rx_metadata)", async () => {
+  const p = fleetPair({ acceptSimulated: true });
+  const [a, b] = await both(p, uplink(T1, { simulated: true, rxMetadata: [] }));
+  assert.equal(a!.result, Result.Paid);
+  assert.equal(b!.result, Result.Paid);
+  assert.ok(p.logsOne().some((l) => l.includes("simulated press bypasses fleet arbitration")));
+});
+
+test("fleet: a fleet gateway's reception forwarded by Packet Broker does not count", async () => {
+  // Gateway one is (wrongly) registered on another cluster: its strong reception reaches the device's
+  // cluster only as a "packetbroker" entry. Gateway three, on the device's cluster, is the receiver.
+  const m = JSON.parse(readFileSync(new URL("./fixtures/ttn-uplink.json", import.meta.url), "utf8"));
+  m.uplink_message.frm_payload = Buffer.from(T1.replace(/\s+/g, ""), "hex").toString("base64");
+  m.uplink_message.f_cnt = ++fcnt;
+  m.correlation_ids = [`as:up:pb-${fcnt}`];
+  const [direct, pb] = m.uplink_message.rx_metadata;
+  direct.gateway_ids.gateway_id = GW_THREE;
+  direct.rssi = -115;
+  pb.packet_broker.forwarder_gateway_id = GW_ONE;
+  pb.rssi = -30;
+  const up = parseUplink(JSON.stringify(m))!;
+  const p = fleetPair();
+  await both(p, up);
+  assert.deepEqual(p.one.calls, []);
+  assert.deepEqual(p.one.published, []);
+  assert.equal(p.three.relays.length, 1);
+  assert.equal(JSON.parse(p.logsOne().find((l) => l.includes("fleet arbitration"))!).decision, "not_received");
+});
+
+test("fleet mode off: every press is handled whatever rx_metadata says", async () => {
+  const s = setup();
+  const out = await s.gw.handle(uplink(T1, { rxMetadata: [{ gatewayId: "someone-elses-gw", rssi: -40, snr: 9 }] }));
+  assert.equal(out!.result, Result.Paid);
+  const t = setup({ logLines: [] });
+  await t.gw.handle(uplink(T2, { rxMetadata: [] }));
+  assert.equal(t.relays.length, 1);
+  assert.ok(!t.logLines.some((l) => l.includes("fleet arbitration")));
 });

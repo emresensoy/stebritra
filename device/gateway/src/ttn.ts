@@ -15,6 +15,42 @@ export interface TtnUplink {
   payload: Buffer;
   receivedAt: string;
   simulated: boolean;
+  /** One entry per receiving gateway (`uplink_message.rx_metadata`); empty when TTN sent none. */
+  rxMetadata: RxMetadata[];
+}
+
+/** Reception of one uplink by one gateway. */
+export interface RxMetadata {
+  /** TTN gateway id (`gateway_ids.gateway_id`). */
+  gatewayId: string;
+  /** dBm. Undefined when missing or not a finite number. */
+  rssi: number | undefined;
+  /** dB. Undefined when missing or not a finite number (proto3 JSON also omits 0). */
+  snr: number | undefined;
+}
+
+const finite = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+/**
+ * Reads `uplink_message.rx_metadata` defensively. An entry without a non-empty string
+ * `gateway_ids.gateway_id` is skipped; a garbage rssi/snr is treated as missing. Never throws.
+ *
+ * Packet Broker: an uplink received on another cluster or network arrives as an entry with
+ * `gateway_ids.gateway_id: "packetbroker"` and the real gateway in `packet_broker.forwarder_gateway_id`.
+ * It is kept as gateway `packetbroker`; the forwarder id is deliberately not read, so traffic via
+ * Packet Broker never counts as a fleet receiver (fleet gateways must be on the device's cluster).
+ */
+export function parseRxMetadata(raw: unknown): RxMetadata[] {
+  if (!Array.isArray(raw)) return [];
+  const out: RxMetadata[] = [];
+  for (const e of raw) {
+    if (typeof e !== "object" || e === null) continue;
+    const ids = (e as { gateway_ids?: unknown }).gateway_ids;
+    const gatewayId = typeof ids === "object" && ids !== null ? (ids as { gateway_id?: unknown }).gateway_id : undefined;
+    if (typeof gatewayId !== "string" || gatewayId === "") continue;
+    out.push({ gatewayId, rssi: finite((e as { rssi?: unknown }).rssi), snr: finite((e as { snr?: unknown }).snr) });
+  }
+  return out;
 }
 
 // Proto3 JSON omits zero values, so f_cnt 0 or an empty payload arrive as missing fields.
@@ -29,6 +65,8 @@ const UplinkMessage = z.object({
       f_cnt: z.number().int().optional(),
       frm_payload: z.base64().optional(),
       received_at: z.string().optional(),
+      // Parsed by parseRxMetadata: a malformed entry must not reject the whole uplink.
+      rx_metadata: z.unknown().optional(),
     })
     .loose(),
 }).loose();
@@ -54,6 +92,7 @@ export function parseUplink(raw: Buffer | string): TtnUplink | undefined {
     payload: Buffer.from(up.frm_payload ?? "", "base64"),
     receivedAt: m.received_at ?? up.received_at ?? new Date().toISOString(),
     simulated: m.simulated ?? false,
+    rxMetadata: parseRxMetadata(up.rx_metadata),
   };
 }
 

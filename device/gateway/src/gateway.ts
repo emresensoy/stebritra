@@ -2,6 +2,7 @@
 import type { Logger } from "pino";
 import type { xdr } from "@stellar/stellar-sdk";
 import { ChainError, type PreflightOk, type PreflightRejected } from "./chain.ts";
+import { arbitrate } from "./fleet.ts";
 import {
   baseToMilli,
   decodeUplink,
@@ -47,6 +48,11 @@ export interface GatewaySettings {
   /** Handle uplinks injected with TTN's simulate API (end-to-end tests). */
   acceptSimulated: boolean;
   dryRun: boolean;
+  /**
+   * Fleet mode: only the fleet gateway with the strongest reception handles a press
+   * (`arbitrate`). Undefined: every press is handled.
+   */
+  fleet?: { self: string; members: readonly string[] } | undefined;
 }
 
 export interface GatewayDeps {
@@ -75,7 +81,12 @@ export interface Outcome {
 interface PressState {
   at: number;
   downlink?: Buffer;
+  /** Fleet mode: another gateway handles this press (decision `other` or `not_received`). */
+  other?: true;
 }
+
+/** A press that is finished here: answered, or left to another fleet gateway. */
+const settled = (st: PressState) => Boolean(st.downlink || st.other);
 
 /** Per-press context: the deadline flag and the amount known so far (for the deadline answer). */
 interface PressCtx {
@@ -110,7 +121,8 @@ export class Gateway {
 
   /**
    * Accepts one TTN uplink. Returns the outcome of a payment press (after it finished), or
-   * undefined when the uplink was ignored (other port, poll, duplicate, undecodable, simulated).
+   * undefined when the uplink was ignored (other port, poll, duplicate, undecodable, simulated,
+   * left to another fleet gateway).
    */
   handle(up: TtnUplink): Promise<Outcome | undefined> {
     const log = this.#d.log;
@@ -143,7 +155,7 @@ export class Gateway {
     if (last !== undefined && up.fCnt < last) {
       // New LoRaWAN session: the device rebooted or rejoined, so its press counter restarted.
       log.warn({ fCnt: up.fCnt, lastFCnt: last }, "fCnt went backwards, forgetting answered presses");
-      for (const [k, st] of this.#presses) if (k.startsWith(`${dev}/`) && st.downlink) this.#presses.delete(k);
+      for (const [k, st] of this.#presses) if (k.startsWith(`${dev}/`) && settled(st)) this.#presses.delete(k);
     }
     this.#lastFCnt.set(dev, up.fCnt);
 
@@ -159,11 +171,33 @@ export class Gateway {
 
     const pressKey = `${dev}/${msg.type}/${msg.counter}`;
     const seen = this.#presses.get(pressKey);
+    if (seen?.other) {
+      // Arbitrated once: a later frame of the same press is never re-arbitrated (it could differ).
+      log.info({ fCnt: up.fCnt, counter: msg.counter, type: msg.type }, "press left to another fleet gateway, ignored again");
+      return Promise.resolve(undefined);
+    }
     if (seen) {
       // Same press again within the window. Never pay twice; repeat the answer if there is one.
       log.warn({ fCnt: up.fCnt, counter: msg.counter, type: msg.type, answered: Boolean(seen.downlink) }, "press already handled, not paying again");
       if (seen.downlink && !s.dryRun) void this.#publish(seen.downlink, msg.counter);
       return Promise.resolve(undefined);
+    }
+    if (s.fleet) {
+      if (up.simulated) {
+        // TTN's simulate API sends no real rx_metadata: every fleet daemon with ACCEPT_SIMULATED handles it.
+        log.info({ fCnt: up.fCnt, counter: msg.counter, type: msg.type }, "simulated press bypasses fleet arbitration");
+      } else {
+        const a = arbitrate(up.rxMetadata, s.fleet.members, s.fleet.self);
+        log.info(
+          { fCnt: up.fCnt, counter: msg.counter, type: msg.type, decision: a.decision, winner: a.winner, self: s.fleet.self, fleet: a.entries },
+          "fleet arbitration",
+        );
+        if (a.decision !== "mine") {
+          // Recorded like a handled press, so a later frame of it is neither re-arbitrated nor paid.
+          this.#presses.set(pressKey, { at: this.#now(), other: true });
+          return Promise.resolve(undefined);
+        }
+      }
     }
     const state: PressState = { at: this.#now() };
     this.#presses.set(pressKey, state); // set synchronously: a concurrent duplicate sees it
@@ -249,7 +283,7 @@ export class Gateway {
     const cutoff = this.#now() - this.#d.settings.dedupWindowMs;
     for (const [k, at] of this.#frames) if (at <= cutoff) this.#frames.delete(k);
     // A press still in progress is kept whatever its age.
-    for (const [k, st] of this.#presses) if (st.at <= cutoff && st.downlink) this.#presses.delete(k);
+    for (const [k, st] of this.#presses) if (st.at <= cutoff && settled(st)) this.#presses.delete(k);
   }
 
   #outcome(type: 1 | 2, counter: number, result: ResultCode, amountMilli: number, reason: string, txHash?: string): Outcome {

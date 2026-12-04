@@ -25,6 +25,27 @@
         "frequency_offset": "162",
         "channel_index": 7,
         "received_at": "2026-12-04T11:40:54.283205502Z"
+      },
+      {
+        "gateway_ids": {
+          "gateway_id": "packetbroker"
+        },
+        "packet_broker": {
+          "message_id": "01JEXAMPLEPB00000000000000",
+          "forwarder_net_id": "000013",
+          "forwarder_tenant_id": "ttn",
+          "forwarder_cluster_id": "nam1.cloud.thethings.network",
+          "forwarder_gateway_eui": "0000000000000001",
+          "forwarder_gateway_id": "example-remote-gateway",
+          "home_network_net_id": "000013",
+          "home_network_tenant_id": "ttn",
+          "home_network_cluster_id": "eu1.cloud.thethings.network"
+        },
+        "rssi": -97,
+        "channel_rssi": -97,
+        "snr": 4.5,
+        "uplink_token": "eyJnIjoiZXhhbXBsZSJ9",
+        "received_at": "2026-12-04T11:40:54.301000000Z"
       }
     ],
     "settings": {
@@ -56,5 +77,5 @@
     "as:up:01JEXAMPLE0000000000000000",
     "gs:uplink:01JEXAMPLE0000000000000000"
   ],
-  "_fixture_note": "Real TTN v3 uplink shape (heltec-ab02s, 2026-12-04) with payload, IDs and location replaced; correlation_ids added as in MQTT messages."
+  "_fixture_note": "Real TTN v3 uplink shape (heltec-ab02s, 2026-12-04) with payload, IDs and location replaced; correlation_ids added as in MQTT messages; second rx_metadata entry added in the TTS Packet Broker shape (gateway_id \"packetbroker\", real gateway in packet_broker.forwarder_gateway_id)."
 }
