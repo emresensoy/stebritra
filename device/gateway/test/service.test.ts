@@ -74,6 +74,19 @@ test("relay: 409 invoice_paid with a tx hash counts as paid; 502 keeps its tx ha
   assert.deepEqual(await client(fakeFetch(502, { error: "network", txHash })).relay({ authEntry: "A" }), { ok: false, status: 502, result: Result.Error, reason: "network", txHash });
 });
 
+test("relay: 400 invalid_entry keeps its detail", async () => {
+  assert.deepEqual(await client(fakeFetch(400, { error: "invalid_entry", detail: "bad_signature" })).relay({ authEntry: "A" }), {
+    ok: false,
+    status: 400,
+    result: Result.Error,
+    reason: "invalid_entry",
+    txHash: undefined,
+    detail: "bad_signature",
+  });
+  const r = await client(fakeFetch(400, { error: "invalid_entry", detail: { nested: true } })).relay({ authEntry: "A" });
+  assert.ok(!r.ok && r.detail === undefined);
+});
+
 test("relay: other HTTP errors and bad bodies map to ERROR", async () => {
   const cases: [number, unknown, string][] = [
     [400, { error: "invalid_entry", detail: "x" }, "invalid_entry"],

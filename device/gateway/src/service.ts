@@ -34,7 +34,7 @@ export interface RelayRequest {
 
 export type RelayResult =
   | { ok: true; status: number; result: 0; txHash: string; ledger: number }
-  | { ok: false; status: number; result: ResultCode; reason: string; txHash?: string | undefined };
+  | { ok: false; status: number; result: ResultCode; reason: string; txHash?: string | undefined; detail?: string };
 
 const QuoteBody = z.object({
   invoiceId: z.string().min(1).max(128),
@@ -58,6 +58,7 @@ const RelayRejected = z.object({
 });
 const TxHashBody = z.object({ txHash: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(), ledger: z.number().int().optional() }).loose();
 const ErrorBody = z.object({ error: z.string().optional(), message: z.unknown().optional() }).loose();
+const DetailBody = z.object({ detail: z.string().max(200) }).loose();
 
 export interface ServiceOptions {
   baseUrl: string;
@@ -135,6 +136,8 @@ export class ServiceClient {
     if (r.status === 409 && reason === "invoice_paid" && txHash) {
       return { ok: true, status: r.status, result: 0, txHash, ledger: tx.success ? (tx.data.ledger ?? 0) : 0 };
     }
-    return { ok: false, status: r.status, result: Result.Error, reason, txHash };
+    // `detail` explains a 400 invalid_entry (e.g. "bad_signature"); kept only when present.
+    const d = DetailBody.safeParse(r.json);
+    return { ok: false, status: r.status, result: Result.Error, reason, txHash, ...(d.success ? { detail: d.data.detail } : {}) };
   }
 }

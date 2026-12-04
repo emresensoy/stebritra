@@ -59,6 +59,7 @@ Known limits:
 - `src/service.ts`: quote/relay HTTP client.
 - `src/gateway.ts`: per-uplink flow and de-duplication. `src/main.ts`: wiring and startup checks.
 - `systemd/stebritra-gateway.service`: unit template (not installed). `gateway.env.example`: config.
+- `scripts/clone-attempt.ts`: "cloned gateway" demo (below).
 
 ## Configuration (environment)
 
@@ -104,6 +105,34 @@ npm run test:live        # testnet: throwaway wallet (stellar CLI, XLM SAC), Sof
 The live test needs `/root/.cargo/bin/stellar` (`STELLAR_CLI`) and a built contract
 (`stellar contract build` in `contracts/device-wallet`, or set `DEVICE_WALLET_WASM`). It creates friendbot
 accounts on every run. It never touches the chip wallet.
+
+## Clone attempt demo
+
+The "cloned gateway" scene of D-020: an attacker copies the SD card (this software and
+`/etc/stebritra/gateway.env`, TTN key and wallet id included) to another machine. The device key
+is only in the ATECC608A, so the clone can only sign with a key of its own.
+
+```sh
+node scripts/clone-attempt.ts --env <copied gateway.env> [--service-url URL] [--json]
+```
+
+The script generates a fresh software P-256 key (what a clone without the chip has) and tries:
+
+| Attempt | What the clone does | Expected |
+|---|---|---|
+| A. Through the service | `quote` → wallet `preflight` (passes: allowed payee, within limits) → recording simulation → signs with its key → `POST /v1/relay` with the invoice and a record | 400 `invalid_entry` / `bad_signature`: the service checks the signature against the registered device key before any simulation |
+| B. Around the service | funds its own fee account with friendbot, builds `transfer(wallet → payee, amount)` itself (the payee and amount from A's quote), signs it, simulates the transaction with the auth entry (enforcing) | `Error(Auth, InvalidAction)`: the wallet's `__check_auth` traps in `secp256r1_verify`. No valid transaction can be assembled, so nothing is submitted. |
+
+Exit 0 when both attempts were rejected for these reasons, 1 otherwise (a payment that goes
+through, another rejection reason, or no decision: network, 429, no quote). The script never
+connects to TTN and never prints the TTN key, the clone's secret key or the fee account secret.
+A creates one quote (invoice) on the service and counts against the relay rate limits (per IP and
+per wallet).
+
+A third way fails earlier: the real daemon in chip mode (`SIGNER=chip`) on a machine without the chip
+refuses to start, because `stebritra-hw pubkey` is missing:
+`{"level":"fatal","msg":"gateway failed to start","error":"stebritra-hw pubkey: unparseable output (exit -1)"}`.
+`SIGNER=software` needs a key file whose public key is `DEVICE_PUBLIC_KEY`, which the clone does not have.
 
 ## Deploy (HT-M2808)
 
