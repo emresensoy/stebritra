@@ -16,3 +16,20 @@ reaches the device with the first poll, 20 s after the press. No I2C errors on t
 
 The cloned-gateway scene ran from the dev server, not the device. The daemon itself, in chip mode
 on a machine without the chip, refuses to start (`stebritra-hw pubkey: unparseable output`).
+
+## Owner scenes (same day, gateway on a home network)
+
+The owner (Freighter account `GC5N…IQN5`) changed the wallet from the panel; the device did nothing
+different.
+
+| Scene | Owner action | Press | Result | Evidence |
+|---|---|---|---|---|
+| Daily limit | `set_policy`: daily 2.20 USDC (entered in TRY), 2.15 USDC spent | short, counter 2 | `PAID` | tx `1dc79212853c5ef7ad62c7c473223d4d416361ac4ccf9f0e174ea499be5fe837`; spent today 2.20 USDC |
+| Over the limit | none | short, counters 3 and 4 | `OVER DAILY LIMIT` | wallet preflight refused, nothing signed or submitted; invoices expired |
+| Key revoked | `revoke_key` | short, counter 6 | `REJECTED: KEY REVOKED` | preflight `KeyRevoked`, nothing signed; downlink `0400060000003200000000` |
+| Key restored | `rotate_key` to the registered chip key | short, counter 10 | `PAID` | tx `f37bd35af25d51732926acb411897e860791665bb763ff8cdff845b180f21493`, press → relay answer 7 s |
+
+Network notes: the home ISP reached Cloudflare (the public testnet RPC) in 1–3 s per TCP connect
+and up to 19 s per TLS handshake. Node's 250 ms per-address connect attempt then failed every RPC
+call (`fetch failed`, `ETIMEDOUT`); the daemon now allows 5 s. The remaining stalls were avoided by
+pointing `STELLAR_RPC_URL` at the server's RPC relay (`/rpc/testnet`, `docs/ops/app-host.md`).
