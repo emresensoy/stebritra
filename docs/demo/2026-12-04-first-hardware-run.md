@@ -33,3 +33,17 @@ Network notes: the home ISP reached Cloudflare (the public testnet RPC) in 1–3
 and up to 19 s per TLS handshake. Node's 250 ms per-address connect attempt then failed every RPC
 call (`fetch failed`, `ETIMEDOUT`); the daemon now allows 5 s. The remaining stalls were avoided by
 pointing `STELLAR_RPC_URL` at the server's RPC relay (`/rpc/testnet`, `docs/ops/app-host.md`).
+
+## Two gateways, one sensor (fleet mode)
+
+Gateway 1 (`emre-gateway-one`, new ATECC608A key generated on the chip, wallet
+`CDDALGQDHVIAT6K3KYNUQRPTLIGIX2PDAS4NNO2SIKNRDKUEXKJX6XCW`) and Gateway 3 (`emre-gateway-ucuncu`,
+wallet `CBXIGKXOLW6K3SYTQSTFARSWFVMGLTQCUVG7OOQCWCGFMMJASHAVGQIT`) both hear `heltec-ab02s`. Both
+daemons read the same TTN `rx_metadata`; only the strongest receiver pays.
+
+| Sensor held next to | RSSI gateway 1 / gateway 3 | Paid by | Evidence |
+|---|---|---|---|
+| Gateway 1 | −15 / −42 dBm | Gateway 1 wallet | tx `b4736a58813348b64930ce90d804527c871aafafc60ba669bf1fe2a4afa733d1` |
+| Gateway 3 | −36 / −19 dBm | Gateway 3 wallet | tx `c5d84972ec85e786b5e6e78cbf970a556df7781342a3cfc81e0ad3def1639f77` |
+
+The other gateway logged `decision: other` and did nothing (no quote, no signature, no downlink).
