@@ -1,0 +1,130 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { readFileSync } from "node:fs";
+import pino from "pino";
+import { downlinkMessage, parseUplink, topics, TtnClient, type ConnectFn, type MqttClientLike, type TtnUplink } from "../src/ttn.ts";
+
+const fixture = readFileSync(new URL("./fixtures/ttn-uplink.json", import.meta.url), "utf8");
+const log = pino({ level: "silent" });
+
+class FakeMqtt extends EventEmitter implements MqttClientLike {
+  options: { reconnectPeriod?: number } = {};
+  subscribed: string[] = [];
+  published: { topic: string; message: string }[] = [];
+  ended = false;
+  failPublish = false;
+  subscribe(topic: string, _o: unknown, cb: (err?: Error | null) => void) {
+    this.subscribed.push(topic);
+    cb(null);
+    return this;
+  }
+  publish(topic: string, message: string, _o: unknown, cb: (err?: Error) => void) {
+    if (this.failPublish) return cb(new Error("offline")), this;
+    this.published.push({ topic, message });
+    cb();
+    return this;
+  }
+  end(_f?: boolean, cb?: () => void) {
+    this.ended = true;
+    cb?.();
+    return this;
+  }
+}
+
+function setup() {
+  const fake = new FakeMqtt();
+  let url = "";
+  let opts: Record<string, unknown> = {};
+  const connect: ConnectFn = (u, o) => {
+    url = u;
+    opts = o as Record<string, unknown>;
+    fake.options.reconnectPeriod = o.reconnectPeriod;
+    return fake;
+  };
+  const ttn = new TtnClient({ host: "eu1.cloud.thethings.network", port: 8883, appId: "wl55-buton@ttn", deviceId: "heltec-ab02s", apiKey: "NNSXS.secret", minBackoffMs: 1000, maxBackoffMs: 8000 }, log, connect);
+  return { fake, ttn, url: () => url, opts: () => opts };
+}
+
+test("topics: only this device's up topic; downlinks replace the queue", () => {
+  assert.deepEqual(topics({ appId: "wl55-buton@ttn", deviceId: "heltec-ab02s" }), {
+    up: "v3/wl55-buton@ttn/devices/heltec-ab02s/up",
+    down: "v3/wl55-buton@ttn/devices/heltec-ab02s/down/replace",
+  });
+});
+
+test("parseUplink: recorded TTN message shape", () => {
+  const up = parseUplink(fixture)!;
+  assert.equal(up.deviceId, "heltec-ab02s");
+  assert.equal(up.fPort, 10);
+  assert.equal(up.fCnt, 1);
+  assert.equal(up.payload.toString("hex"), "010011000000000000000000");
+  assert.equal(up.receivedAt, "2026-12-04T11:40:54.528602986Z");
+  assert.equal(up.uplinkId, "as:up:01JEXAMPLE0000000000000000");
+  assert.equal(up.simulated, false);
+});
+
+test("parseUplink: proto3 zero values omitted, non-uplink messages rejected", () => {
+  const m = JSON.parse(fixture);
+  delete m.uplink_message.f_cnt;
+  delete m.correlation_ids;
+  const up = parseUplink(JSON.stringify(m))!;
+  assert.equal(up.fCnt, 0);
+  assert.equal(up.uplinkId, undefined);
+  assert.equal(parseUplink("not json"), undefined);
+  assert.equal(parseUplink(JSON.stringify({ end_device_ids: { device_id: "x" } })), undefined);
+  assert.equal(parseUplink(JSON.stringify({ ...m, uplink_message: { ...m.uplink_message, frm_payload: "!!" } })), undefined);
+});
+
+test("downlinkMessage: FPort 11, HIGH priority, unconfirmed, base64", () => {
+  const d = Buffer.from("000011000000321a2b3c4d", "hex");
+  assert.deepEqual(JSON.parse(downlinkMessage(d)), { downlinks: [{ f_port: 11, frm_payload: d.toString("base64"), priority: "HIGH", confirmed: false }] });
+});
+
+test("TtnClient: connects with the app as username, subscribes on every connect", () => {
+  const { fake, url, opts } = setup();
+  assert.equal(url(), "mqtts://eu1.cloud.thethings.network:8883");
+  assert.equal(opts().username, "wl55-buton@ttn");
+  assert.equal(opts().password, "NNSXS.secret");
+  assert.equal(opts().clean, true);
+  fake.emit("connect");
+  fake.emit("connect");
+  assert.deepEqual(fake.subscribed, ["v3/wl55-buton@ttn/devices/heltec-ab02s/up", "v3/wl55-buton@ttn/devices/heltec-ab02s/up"]);
+});
+
+test("TtnClient: reconnect backoff doubles up to the max and resets on connect", () => {
+  const { fake, ttn } = setup();
+  const periods: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    fake.emit("reconnect");
+    periods.push(fake.options.reconnectPeriod!);
+  }
+  assert.deepEqual(periods, [2000, 4000, 8000, 8000, 8000, 8000]);
+  fake.emit("connect");
+  assert.equal(fake.options.reconnectPeriod, 1000);
+  assert.equal(ttn.backoffMs, 1000);
+});
+
+test("TtnClient: delivers this device's uplinks only", () => {
+  const { fake, ttn } = setup();
+  const got: TtnUplink[] = [];
+  ttn.onUplink((u) => got.push(u));
+  const t = "v3/wl55-buton@ttn/devices/heltec-ab02s/up";
+  fake.emit("message", t, Buffer.from(fixture));
+  const other = JSON.parse(fixture);
+  other.end_device_ids.device_id = "other-device";
+  fake.emit("message", t, Buffer.from(JSON.stringify(other)));
+  fake.emit("message", "v3/wl55-buton@ttn/devices/other-device/up", Buffer.from(fixture));
+  fake.emit("message", t, Buffer.from("garbage"));
+  assert.equal(got.length, 1);
+});
+
+test("TtnClient: publishes downlinks on down/replace; errors propagate; close ends the client", async () => {
+  const { fake, ttn } = setup();
+  await ttn.publishDownlink(Buffer.alloc(11));
+  assert.equal(fake.published[0]!.topic, "v3/wl55-buton@ttn/devices/heltec-ab02s/down/replace");
+  fake.failPublish = true;
+  await assert.rejects(ttn.publishDownlink(Buffer.alloc(11)), /offline/);
+  await ttn.close();
+  assert.ok(fake.ended);
+});

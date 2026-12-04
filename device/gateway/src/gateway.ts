@@ -1,0 +1,332 @@
+// Per-uplink flow (docs/protocol/gateway-api.md, "Gateway flow").
+import type { Logger } from "pino";
+import type { xdr } from "@stellar/stellar-sdk";
+import { ChainError, type PreflightOk, type PreflightRejected } from "./chain.ts";
+import {
+  baseToMilli,
+  decodeUplink,
+  encodeDownlink,
+  milliToBase,
+  PayloadError,
+  Result,
+  RESULT_NAMES,
+  UPLINK_FPORT,
+  type HackedUplink,
+  type ResultCode,
+  type TelemetryUplink,
+} from "./payload.ts";
+import type { QuoteResult, RelayRecord, RelayRequest, RelayResult } from "./service.ts";
+import { SerialQueue, type Signer } from "./signer.ts";
+import type { TtnUplink } from "./ttn.ts";
+
+export interface ChainLike {
+  preflight(to: string, amount: bigint): Promise<PreflightOk | PreflightRejected>;
+  simulatedEntry(to: string, amount: bigint): Promise<xdr.SorobanAuthorizationEntry>;
+  localEntry(to: string, amount: bigint): xdr.SorobanAuthorizationEntry;
+  latestLedger(): Promise<number>;
+  signEntry(entry: xdr.SorobanAuthorizationEntry, signer: Signer, validUntilLedger: number): Promise<{ entry: xdr.SorobanAuthorizationEntry; digest: Buffer }>;
+}
+
+export interface ServiceLike {
+  quote(wallet: string, kind: "telemetry", bytes: number): Promise<QuoteResult>;
+  relay(req: RelayRequest): Promise<RelayResult>;
+}
+
+export interface GatewaySettings {
+  ttnDeviceId: string;
+  wallet: string;
+  token: string;
+  attacker: string;
+  expirationLedgers: number;
+  maxQuoteAmount: bigint;
+  /** Window in which the same (devAddr, type, counter) counts as a duplicate press. */
+  dedupWindowMs: number;
+  /** A press that has not finished by then is answered with ERROR, so the queue never blocks. */
+  pressDeadlineMs: number;
+  /** Handle uplinks injected with TTN's simulate API (end-to-end tests). */
+  acceptSimulated: boolean;
+  dryRun: boolean;
+}
+
+export interface GatewayDeps {
+  settings: GatewaySettings;
+  chain: ChainLike;
+  signer: Signer;
+  service: ServiceLike;
+  /** Publishes a port 11 downlink (replace semantics). */
+  publish: (payload: Buffer) => Promise<void>;
+  log: Logger;
+  now?: () => number;
+}
+
+export interface Outcome {
+  type: 1 | 2;
+  counter: number;
+  result: ResultCode;
+  amountMilli: number;
+  reason: string;
+  txHash?: string | undefined;
+  /** Hex of the 11-byte downlink (also set in dry-run, where it is not published). */
+  downlink: string;
+  dryRun: boolean;
+}
+
+interface PressState {
+  at: number;
+  downlink?: Buffer;
+}
+
+/** Per-press context: the deadline flag and the amount known so far (for the deadline answer). */
+interface PressCtx {
+  expired: boolean;
+  amountMilli: number;
+}
+
+class DeadlineError extends Error {}
+
+const TELEMETRY_BYTES = 12;
+
+/** Rounds to 6 decimals (the payload's precision) without float noise. */
+const e6 = (v: number) => Number((v / 1_000_000).toFixed(6));
+
+export class Gateway {
+  readonly #d: GatewayDeps;
+  readonly #now: () => number;
+  readonly #queue = new SerialQueue();
+  /** Uplinks already seen (TTN uplink ID, else fCnt + payload): exact re-deliveries are dropped. */
+  readonly #frames = new Map<string, number>();
+  /** (devAddr, type, counter) of presses handled or in progress within the window: never paid twice. */
+  readonly #presses = new Map<string, PressState>();
+  /** Last fCnt per devAddr. A smaller fCnt means a new session (rejoin/reboot): the counter restarted. */
+  readonly #lastFCnt = new Map<string, number>();
+
+  constructor(deps: GatewayDeps) {
+    this.#d = deps;
+    this.#now = deps.now ?? Date.now;
+  }
+
+  /**
+   * Accepts one TTN uplink. Returns the outcome of a payment press (after it finished), or
+   * undefined when the uplink was ignored (other port, poll, duplicate, undecodable, simulated).
+   */
+  handle(up: TtnUplink): Promise<Outcome | undefined> {
+    const log = this.#d.log;
+    const s = this.#d.settings;
+    this.#prune();
+    if (up.fPort !== UPLINK_FPORT) {
+      log.debug({ fPort: up.fPort, fCnt: up.fCnt }, "uplink on another port ignored");
+      return Promise.resolve(undefined);
+    }
+    if (up.simulated && !s.acceptSimulated) {
+      log.warn({ fCnt: up.fCnt }, "simulated uplink ignored (ACCEPT_SIMULATED is off)");
+      return Promise.resolve(undefined);
+    }
+    let msg;
+    try {
+      msg = decodeUplink(up.payload);
+    } catch (err) {
+      log.warn({ fCnt: up.fCnt, payload: up.payload.toString("hex"), err: err instanceof PayloadError ? err.message : String(err) }, "undecodable uplink");
+      return Promise.resolve(undefined);
+    }
+    const dev = up.devAddr ?? "-";
+    const frameKey = up.uplinkId ?? `${dev}/${up.fCnt}/${up.payload.toString("hex")}`;
+    if (this.#frames.has(frameKey)) {
+      log.info({ fCnt: up.fCnt, counter: msg.counter }, "duplicate uplink dropped");
+      return Promise.resolve(undefined);
+    }
+    this.#frames.set(frameKey, this.#now());
+
+    const last = this.#lastFCnt.get(dev);
+    if (last !== undefined && up.fCnt < last) {
+      // New LoRaWAN session: the device rebooted or rejoined, so its press counter restarted.
+      log.warn({ fCnt: up.fCnt, lastFCnt: last }, "fCnt went backwards, forgetting answered presses");
+      for (const [k, st] of this.#presses) if (k.startsWith(`${dev}/`) && st.downlink) this.#presses.delete(k);
+    }
+    this.#lastFCnt.set(dev, up.fCnt);
+
+    if (msg.type === 3) {
+      // The poll opens a receive window; re-queue the stored answer for that press, if any.
+      const answered = [this.#presses.get(`${dev}/1/${msg.counter}`), this.#presses.get(`${dev}/2/${msg.counter}`)]
+        .filter((p): p is PressState & { downlink: Buffer } => Boolean(p?.downlink))
+        .sort((a, b) => b.at - a.at)[0];
+      log.debug({ fCnt: up.fCnt, counter: msg.counter, answered: Boolean(answered) }, "poll");
+      if (answered && !s.dryRun) return this.#publish(answered.downlink, msg.counter).then(() => undefined);
+      return Promise.resolve(undefined);
+    }
+
+    const pressKey = `${dev}/${msg.type}/${msg.counter}`;
+    const seen = this.#presses.get(pressKey);
+    if (seen) {
+      // Same press again within the window. Never pay twice; repeat the answer if there is one.
+      log.warn({ fCnt: up.fCnt, counter: msg.counter, type: msg.type, answered: Boolean(seen.downlink) }, "press already handled, not paying again");
+      if (seen.downlink && !s.dryRun) void this.#publish(seen.downlink, msg.counter);
+      return Promise.resolve(undefined);
+    }
+    const state: PressState = { at: this.#now() };
+    this.#presses.set(pressKey, state); // set synchronously: a concurrent duplicate sees it
+
+    log.info({ fCnt: up.fCnt, counter: msg.counter, type: msg.type, simulated: up.simulated }, msg.type === 1 ? "telemetry press" : "hacked-firmware press");
+    return this.#queue.run(async () => {
+      const outcome = await this.#withDeadline(msg.type, msg.counter, (ctx) => (msg.type === 1 ? this.#telemetry(msg, up, ctx) : this.#hacked(msg, ctx)));
+      const downlink = Buffer.from(outcome.downlink, "hex");
+      state.downlink = downlink;
+      const logFields = { counter: outcome.counter, type: outcome.type, result: outcome.result, text: RESULT_NAMES[outcome.result], reason: outcome.reason, amountMilli: outcome.amountMilli, txHash: outcome.txHash, downlink: outcome.downlink };
+      if (s.dryRun) {
+        log.info(logFields, "dry run: downlink not published");
+      } else {
+        log.info(logFields, "press handled");
+        await this.#publish(downlink, outcome.counter);
+      }
+      return outcome;
+    });
+  }
+
+  /**
+   * Runs one press with a deadline. On expiry the press is answered with ERROR at once; the late
+   * work checks `ctx.expired` before signing and before relaying, and its result is discarded.
+   */
+  async #withDeadline(type: 1 | 2, counter: number, work: (ctx: PressCtx) => Promise<Outcome>): Promise<Outcome> {
+    const ctx: PressCtx = { expired: false, amountMilli: 0 };
+    let timer: NodeJS.Timeout | undefined;
+    const deadline = new Promise<Outcome>((resolve) => {
+      timer = setTimeout(() => {
+        ctx.expired = true;
+        this.#d.log.error({ counter, deadlineMs: this.#d.settings.pressDeadlineMs }, "press deadline reached");
+        resolve(this.#outcome(type, counter, Result.Error, ctx.amountMilli, "deadline"));
+      }, this.#d.settings.pressDeadlineMs);
+    });
+    try {
+      return await Promise.race([work(ctx), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  #publish(downlink: Buffer, counter: number): Promise<void> {
+    return this.#d.publish(downlink).then(
+      () => void this.#d.log.info({ counter, downlink: downlink.toString("hex") }, "downlink queued"),
+      (err) => void this.#d.log.error({ counter, err: err instanceof Error ? err.message : String(err) }, "downlink publish failed"),
+    );
+  }
+
+  #prune(): void {
+    const cutoff = this.#now() - this.#d.settings.dedupWindowMs;
+    for (const [k, at] of this.#frames) if (at <= cutoff) this.#frames.delete(k);
+    // A press still in progress is kept whatever its age.
+    for (const [k, st] of this.#presses) if (st.at <= cutoff && st.downlink) this.#presses.delete(k);
+  }
+
+  #outcome(type: 1 | 2, counter: number, result: ResultCode, amountMilli: number, reason: string, txHash?: string): Outcome {
+    const downlink = encodeDownlink({ result, counter, amountMilli, txHash }).toString("hex");
+    return { type, counter, result, amountMilli, reason, txHash, downlink, dryRun: this.#d.settings.dryRun };
+  }
+
+  async #sign(entry: xdr.SorobanAuthorizationEntry, ctx: PressCtx): Promise<string> {
+    const ledger = await this.#d.chain.latestLedger();
+    if (ctx.expired) throw new DeadlineError();
+    const t0 = this.#now();
+    const validUntil = ledger + this.#d.settings.expirationLedgers;
+    const signed = await this.#d.chain.signEntry(entry, this.#d.signer, validUntil);
+    this.#d.log.info({ signer: this.#d.signer.kind, digest: signed.digest.toString("hex"), signMs: this.#now() - t0, validUntil }, "authorization signed");
+    return signed.entry.toXDR("base64");
+  }
+
+  #failure(type: 1 | 2, counter: number, amountMilli: number, err: unknown): Outcome {
+    if (err instanceof DeadlineError) return this.#outcome(type, counter, Result.Error, amountMilli, "deadline");
+    if (err instanceof ChainError) {
+      this.#d.log.warn({ counter, reason: err.reason, err: err.message }, "chain step failed");
+      return this.#outcome(type, counter, err.result, amountMilli, err.reason);
+    }
+    const e = err as { code?: unknown; message?: unknown };
+    const reason = typeof e?.code === "string" ? e.code : "internal_error";
+    this.#d.log.error({ counter, reason, err: typeof e?.message === "string" ? e.message : String(err) }, "press failed");
+    return this.#outcome(type, counter, Result.Error, amountMilli, reason);
+  }
+
+  async #relay(type: 1 | 2, counter: number, amountMilli: number, req: RelayRequest, ctx: PressCtx): Promise<Outcome> {
+    if (ctx.expired) throw new DeadlineError();
+    if (this.#d.settings.dryRun) {
+      // The signed entry itself is not logged (the digest was logged at signing).
+      this.#d.log.info({ counter, invoiceId: req.invoiceId, fix: req.record?.fix }, "dry run: relay skipped");
+      return this.#outcome(type, counter, Result.Error, amountMilli, "dry_run");
+    }
+    const t0 = this.#now();
+    const r = await this.#d.service.relay(req);
+    this.#d.log.info({ counter, status: r.status, ok: r.ok, result: r.result, reason: r.ok ? undefined : r.reason, txHash: r.txHash, relayMs: this.#now() - t0 }, "relay answered");
+    return r.ok
+      ? this.#outcome(type, counter, Result.Paid, amountMilli, "paid", r.txHash)
+      : this.#outcome(type, counter, r.result, amountMilli, r.reason, r.txHash);
+  }
+
+  /** Record for the service. Coordinates outside ±90° / ±180° are sent as "no fix". */
+  #record(msg: TelemetryUplink, up: TtnUplink): RelayRecord {
+    const valid = Math.abs(msg.latE6) <= 90_000_000 && Math.abs(msg.lonE6) <= 180_000_000;
+    if (!valid) this.#d.log.warn({ counter: msg.counter }, "coordinates out of range, sent as no fix");
+    return {
+      ttnDeviceId: this.#d.settings.ttnDeviceId,
+      counter: msg.counter,
+      lat: valid ? e6(msg.latE6) : 0,
+      lon: valid ? e6(msg.lonE6) : 0,
+      fix: valid && msg.fix,
+      receivedAt: up.receivedAt,
+    };
+  }
+
+  /** Type 1: quote → preflight → recording simulation → sign → relay with invoice and record. */
+  async #telemetry(msg: TelemetryUplink, up: TtnUplink, ctx: PressCtx): Promise<Outcome> {
+    const s = this.#d.settings;
+    const log = this.#d.log;
+    try {
+      const q = await this.#d.service.quote(s.wallet, "telemetry", TELEMETRY_BYTES);
+      if (!q.ok) {
+        log.warn({ counter: msg.counter, status: q.status, error: q.error }, "quote failed");
+        return this.#outcome(1, msg.counter, Result.Error, 0, `quote_${q.error}`);
+      }
+      const quote = q.quote;
+      ctx.amountMilli = baseToMilli(quote.amount);
+      log.info({ counter: msg.counter, invoiceId: quote.invoiceId, payTo: quote.payTo, amount: quote.amount.toString(), expiresAt: quote.expiresAt.toISOString() }, "quote received");
+      const bad =
+        quote.token !== s.token ? "quote_wrong_token"
+        : quote.amount <= 0n ? "quote_bad_amount"
+        : quote.amount > s.maxQuoteAmount ? "quote_over_gateway_max"
+        : quote.payTo === s.wallet ? "quote_bad_payee"
+        : quote.expiresAt.getTime() <= this.#now() ? "quote_expired"
+        : undefined;
+      if (bad) {
+        log.warn({ counter: msg.counter, reason: bad }, "quote refused");
+        return this.#outcome(1, msg.counter, Result.Error, ctx.amountMilli, bad);
+      }
+
+      const pre = await this.#d.chain.preflight(quote.payTo, quote.amount);
+      if (!pre.ok) {
+        log.warn({ counter: msg.counter, result: pre.result, reason: pre.reason }, "preflight rejected, not signing");
+        return this.#outcome(1, msg.counter, pre.result, ctx.amountMilli, pre.reason);
+      }
+      log.info({ counter: msg.counter, dailyLeft: pre.remaining.toString() }, "preflight ok");
+
+      const entry = await this.#d.chain.simulatedEntry(quote.payTo, quote.amount);
+      const authEntry = await this.#sign(entry, ctx);
+      return await this.#relay(1, msg.counter, ctx.amountMilli, { authEntry, invoiceId: quote.invoiceId, record: this.#record(msg, up) }, ctx);
+    } catch (err) {
+      return this.#failure(1, msg.counter, ctx.amountMilli, err);
+    }
+  }
+
+  /**
+   * Type 2, simulated compromised firmware: sign a transfer of amount × 10^4 base units to the
+   * attacker without preflight or simulation, relay without invoice. Only the chain stops it.
+   */
+  async #hacked(msg: HackedUplink, ctx: PressCtx): Promise<Outcome> {
+    const s = this.#d.settings;
+    ctx.amountMilli = msg.amountMilli;
+    try {
+      const amount = milliToBase(msg.amountMilli);
+      this.#d.log.warn({ counter: msg.counter, to: s.attacker, amount: amount.toString() }, "hacked-firmware demo: signing a payment to a non-allowed payee");
+      const entry = this.#d.chain.localEntry(s.attacker, amount);
+      const authEntry = await this.#sign(entry, ctx);
+      return await this.#relay(2, msg.counter, msg.amountMilli, { authEntry }, ctx);
+    } catch (err) {
+      return this.#failure(2, msg.counter, msg.amountMilli, err);
+    }
+  }
+}

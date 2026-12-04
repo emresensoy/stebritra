@@ -1,0 +1,5 @@
+#!/bin/sh
+# Wrapper: runs the gateway daemon with Node 24 type stripping. Arguments are passed on (e.g. --dry-run).
+DIR=$(CDPATH= cd -- "$(dirname -- "$(readlink -f "$0")")/.." && pwd)
+NODE=${STEBRITRA_NODE:-$(command -v node || echo /opt/stebritra/node/bin/node)}
+exec "$NODE" --disable-warning=ExperimentalWarning "$DIR/src/main.ts" "$@"

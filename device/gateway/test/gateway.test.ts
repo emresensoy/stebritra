@@ -1,0 +1,387 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import pino from "pino";
+import { Keypair, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
+import { Chain, ChainError, type PreflightOk, type PreflightRejected, type RpcLike } from "../src/chain.ts";
+import { Gateway, type ChainLike, type GatewaySettings, type ServiceLike } from "../src/gateway.ts";
+import { decodeDownlink, Result } from "../src/payload.ts";
+import type { QuoteResult, RelayRequest, RelayResult } from "../src/service.ts";
+import { SoftwareSigner, verifyDigest, type Signer } from "../src/signer.ts";
+import type { TtnUplink } from "../src/ttn.ts";
+
+const log = pino({ level: "silent" });
+const wallet = StrKey.encodeContract(randomBytes(32));
+const token = StrKey.encodeContract(randomBytes(32));
+const payTo = Keypair.random().publicKey();
+const attacker = Keypair.random().publicKey();
+const txHash = "1a2b3c4d" + "0".repeat(56);
+
+const settings: GatewaySettings = {
+  ttnDeviceId: "heltec-ab02s",
+  wallet,
+  token,
+  attacker,
+  expirationLedgers: 60,
+  maxQuoteAmount: 10_000_000n,
+  dedupWindowMs: 600_000,
+  pressDeadlineMs: 60_000,
+  acceptSimulated: false,
+  dryRun: false,
+};
+
+const noRpc = { simulateTransaction: async () => { throw new Error("no rpc in unit tests"); }, getLatestLedger: async () => ({ sequence: 1000 }) } as unknown as RpcLike;
+
+interface Opts {
+  quote?: QuoteResult;
+  preflight?: PreflightOk | PreflightRejected;
+  simError?: ChainError;
+  relay?: RelayResult | ((req: RelayRequest) => Promise<RelayResult>);
+  signer?: Signer;
+  publishFails?: boolean;
+  dryRun?: boolean;
+  now?: () => number;
+  pressDeadlineMs?: number;
+  acceptSimulated?: boolean;
+  latestLedger?: () => Promise<number>;
+  logLines?: string[];
+}
+
+function quoteOk(over: Partial<{ amount: bigint; token: string; expiresAt: Date; payTo: string }> = {}): QuoteResult {
+  return { ok: true, quote: { invoiceId: "inv-1", payTo, token, amount: 500_000n, expiresAt: new Date(Date.now() + 300_000), ...over } };
+}
+
+function setup(o: Opts = {}) {
+  const calls: string[] = [];
+  const relays: RelayRequest[] = [];
+  const published: Buffer[] = [];
+  const real = new Chain({ rpcUrl: "http://x.invalid", networkPassphrase: "Test SDF Network ; September 2015", wallet, token, simSource: attacker, expirationLedgers: 60 }, noRpc);
+  const chain: ChainLike = {
+    async preflight(to, amount) {
+      calls.push(`preflight ${to} ${amount}`);
+      return o.preflight ?? { ok: true, remaining: 4_500_000n };
+    },
+    async simulatedEntry(to, amount) {
+      calls.push(`simulate ${to} ${amount}`);
+      if (o.simError) throw o.simError;
+      return real.localEntry(to, amount);
+    },
+    localEntry(to, amount) {
+      calls.push(`local ${to} ${amount}`);
+      return real.localEntry(to, amount);
+    },
+    async latestLedger() {
+      return o.latestLedger ? o.latestLedger() : 1000;
+    },
+    signEntry(entry, signer, until) {
+      calls.push(`sign ${until}`);
+      return real.signEntry(entry, signer, until);
+    },
+  };
+  const service: ServiceLike = {
+    async quote(w, kind, bytes) {
+      calls.push(`quote ${w} ${kind} ${bytes}`);
+      return o.quote ?? quoteOk();
+    },
+    async relay(req) {
+      calls.push("relay");
+      relays.push(req);
+      const r = o.relay ?? { ok: true, status: 200, result: 0, txHash, ledger: 123 };
+      return typeof r === "function" ? r(req) : r;
+    },
+  };
+  const signer = o.signer ?? new SoftwareSigner(randomBytes(32));
+  const gw = new Gateway({
+    settings: { ...settings, dryRun: o.dryRun ?? false, pressDeadlineMs: o.pressDeadlineMs ?? 60_000, acceptSimulated: o.acceptSimulated ?? false },
+    chain,
+    signer,
+    service,
+    publish: async (p) => {
+      if (o.publishFails) throw new Error("mqtt offline");
+      published.push(p);
+    },
+    log: o.logLines ? pino({ level: "debug" }, { write: (l: string) => void o.logLines!.push(l) }) : log,
+    now: o.now,
+  });
+  return { gw, calls, relays, published, signer };
+}
+
+let fcnt = 100;
+function uplink(hex: string, over: Partial<TtnUplink> = {}): TtnUplink {
+  fcnt++;
+  return {
+    deviceId: "heltec-ab02s",
+    devAddr: "260B0000",
+    uplinkId: `as:up:${fcnt}`,
+    fPort: 10,
+    fCnt: fcnt,
+    payload: Buffer.from(hex.replace(/\s+/g, ""), "hex"),
+    receivedAt: "2026-12-04T11:40:54.528Z",
+    simulated: false,
+    ...over,
+  };
+}
+// counter 17, lat 12.345678, lon -98.765432 (synthetic), fix
+const T1 = "01 0011 00BC614E FA1CF588 01";
+const T2 = "02 0012 0000C350"; // counter 18, 50 USDC
+
+function decodeEntry(b64: string) {
+  const e = xdr.SorobanAuthorizationEntry.fromXDR(b64, "base64");
+  assert.equal(e.credentials.type, "sorobanCredentialsAddressV2");
+  if (e.credentials.type !== "sorobanCredentialsAddressV2") throw new Error();
+  const fn = e.rootInvocation.function;
+  assert.equal(fn.type, "sorobanAuthorizedFunctionTypeContractFn");
+  const args = (fn.value as xdr.InvokeContractArgs).args.map((a) => scValToNative(a));
+  return { entry: e, creds: e.credentials.addressV2, args, functionName: (fn.value as xdr.InvokeContractArgs).functionName.toString() };
+}
+
+test("type 1: quote → preflight → simulate → sign → relay with invoice and record → PAID downlink", async () => {
+  const s = setup();
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.deepEqual(s.calls, [`quote ${wallet} telemetry 12`, `preflight ${payTo} 500000`, `simulate ${payTo} 500000`, "sign 1060", "relay"]);
+  const req = s.relays[0]!;
+  assert.equal(req.invoiceId, "inv-1");
+  assert.deepEqual(req.record, { ttnDeviceId: "heltec-ab02s", counter: 17, lat: 12.345678, lon: -98.765432, fix: true, receivedAt: "2026-12-04T11:40:54.528Z" });
+  const { creds, args, functionName } = decodeEntry(req.authEntry);
+  assert.equal(functionName, "transfer");
+  assert.deepEqual(args, [wallet, payTo, 500_000n]);
+  assert.equal(creds.signatureExpirationLedger, 1060);
+  assert.equal((scValToNative(creds.signature) as Uint8Array).length, 64);
+  assert.equal(out.result, Result.Paid);
+  assert.equal(s.published.length, 1);
+  assert.deepEqual(decodeDownlink(s.published[0]!), { result: 0, counter: 17, amountMilli: 50, txPrefix: "1a2b3c4d" });
+});
+
+test("type 1: the relayed signature verifies against the signer key", async () => {
+  const signer = new SoftwareSigner(randomBytes(32));
+  let digest: Buffer | undefined;
+  const wrapped: Signer = { kind: "software", publicKey: signer.publicKey, sign: async (d) => { digest = Buffer.from(d); return signer.sign(d); } };
+  const s = setup({ signer: wrapped });
+  await s.gw.handle(uplink(T1));
+  const sig = scValToNative(decodeEntry(s.relays[0]!.authEntry).creds.signature) as Uint8Array;
+  assert.ok(verifyDigest(signer.publicKey, digest!, sig));
+});
+
+test("type 1: preflight rejection → downlink with the reason, never signs", async () => {
+  for (const [result, reason] of [[Result.OverPerTxLimit, "OverPerTxLimit"], [Result.OverDailyLimit, "OverDailyLimit"], [Result.PayeeNotAllowed, "PayeeNotAllowed"], [Result.KeyRevoked, "KeyRevoked"]] as const) {
+    const s = setup({ preflight: { ok: false, result, reason } });
+    const out = (await s.gw.handle(uplink(T1)))!;
+    assert.equal(out.reason, reason);
+    assert.ok(!s.calls.some((c) => c.startsWith("sign") || c === "relay"));
+    assert.deepEqual(decodeDownlink(s.published[0]!), { result, counter: 17, amountMilli: 50, txPrefix: "00000000" });
+  }
+});
+
+test("type 1: quote failure or a quote the gateway refuses → ERROR, no chain calls after it", async () => {
+  const cases: [QuoteResult, string][] = [
+    [{ ok: false, status: 404, error: "unknown_wallet" }, "quote_unknown_wallet"],
+    [{ ok: false, status: 0, error: "timeout" }, "quote_timeout"],
+    [quoteOk({ token: StrKey.encodeContract(randomBytes(32)) }), "quote_wrong_token"],
+    [quoteOk({ amount: 10_000_001n }), "quote_over_gateway_max"],
+    [quoteOk({ amount: 0n }), "quote_bad_amount"],
+    [quoteOk({ expiresAt: new Date(Date.now() - 1) }), "quote_expired"],
+    [quoteOk({ payTo: wallet }), "quote_bad_payee"],
+  ];
+  for (const [quote, reason] of cases) {
+    const s = setup({ quote });
+    const out = (await s.gw.handle(uplink(T1)))!;
+    assert.equal(out.result, Result.Error, reason);
+    assert.equal(out.reason, reason);
+    assert.equal(s.calls.length, 1, reason);
+    assert.equal(decodeDownlink(s.published[0]!).result, Result.Error);
+  }
+});
+
+test("type 1: insufficient balance in simulation → NO FUNDS; signer failure → ERROR", async () => {
+  const s = setup({ simError: new ChainError(Result.NoFunds, "InsufficientBalance") });
+  assert.equal((await s.gw.handle(uplink(T1)))!.result, Result.NoFunds);
+  assert.ok(!s.calls.includes("relay"));
+
+  const broken: Signer = { kind: "chip", publicKey: Buffer.alloc(65), sign: async () => { throw Object.assign(new Error("chip timed out"), { code: "hw_timeout" }); } };
+  const t = setup({ signer: broken });
+  const out = (await t.gw.handle(uplink(T1)))!;
+  assert.equal(out.result, Result.Error);
+  assert.equal(out.reason, "hw_timeout");
+  assert.ok(!t.calls.includes("relay"));
+  assert.equal(decodeDownlink(t.published[0]!).result, Result.Error);
+});
+
+test("type 1: relay rejection (422) and relay errors reach the downlink", async () => {
+  const s = setup({ relay: { ok: false, status: 422, result: Result.OverDailyLimit, reason: "OverDailyLimit" } });
+  await s.gw.handle(uplink(T1));
+  assert.deepEqual(decodeDownlink(s.published[0]!), { result: 2, counter: 17, amountMilli: 50, txPrefix: "00000000" });
+  const t = setup({ relay: { ok: false, status: 0, result: Result.Error, reason: "timeout" } });
+  assert.equal((await t.gw.handle(uplink(T1)))!.reason, "timeout");
+});
+
+test("type 2: signs transfer of amount × 10^4 to the attacker, no quote/preflight/simulation, relay without invoice", async () => {
+  const s = setup({ relay: { ok: false, status: 422, result: Result.PayeeNotAllowed, reason: "PayeeNotAllowed" } });
+  const out = (await s.gw.handle(uplink(T2)))!;
+  assert.deepEqual(s.calls, [`local ${attacker} 500000000`, "sign 1060", "relay"]);
+  const req = s.relays[0]!;
+  assert.equal(req.invoiceId, undefined);
+  assert.equal(req.record, undefined);
+  assert.deepEqual(decodeEntry(req.authEntry).args, [wallet, attacker, 500_000_000n]);
+  assert.equal(out.type, 2);
+  assert.deepEqual(decodeDownlink(s.published[0]!), { result: 3, counter: 18, amountMilli: 50000, txPrefix: "00000000" });
+});
+
+test("polls, other ports, other payloads are ignored", async () => {
+  const s = setup();
+  assert.equal(await s.gw.handle(uplink("03 0011")), undefined);
+  assert.equal(await s.gw.handle(uplink(T1, { fPort: 11 })), undefined);
+  assert.equal(await s.gw.handle(uplink("01 0011")), undefined);
+  assert.equal(await s.gw.handle(uplink("")), undefined);
+  assert.deepEqual(s.calls, []);
+  assert.deepEqual(s.published, []);
+});
+
+test("de-dup: an exact TTN re-delivery is dropped", async () => {
+  const s = setup();
+  const up = uplink(T1);
+  await s.gw.handle(up);
+  assert.equal(await s.gw.handle({ ...up }), undefined);
+  assert.equal(s.relays.length, 1);
+  assert.equal(s.published.length, 1);
+});
+
+test("de-dup: same (type, counter) in a new frame within the window → no second payment, answer repeated", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1));
+  assert.equal(await s.gw.handle(uplink(T1)), undefined);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(s.relays.length, 1);
+  assert.equal(s.published.length, 2);
+  assert.deepEqual(s.published[1], s.published[0]);
+});
+
+test("de-dup: concurrent duplicates while the first is in flight → one payment", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  const s = setup({ relay: async () => { await gate; return { ok: true, status: 200, result: 0, txHash, ledger: 1 }; } });
+  const first = s.gw.handle(uplink(T1));
+  const dup1 = s.gw.handle(uplink(T1));
+  const dup2 = s.gw.handle(uplink(T1));
+  assert.equal(await dup1, undefined);
+  assert.equal(await dup2, undefined);
+  release();
+  assert.equal((await first)!.result, Result.Paid);
+  assert.equal(s.relays.length, 1);
+  assert.equal(s.published.length, 1);
+});
+
+test("de-dup: after the window (device rebooted, counter restarted) the same counter is paid again", async () => {
+  let now = 1_000_000;
+  const s = setup({ now: () => now });
+  await s.gw.handle(uplink(T1));
+  now += 599_000;
+  await s.gw.handle(uplink(T1));
+  assert.equal(s.relays.length, 1);
+  now += 2_000; // > 10 min after the first press
+  await s.gw.handle(uplink(T1));
+  assert.equal(s.relays.length, 2);
+});
+
+test("de-dup: type 1 and type 2 with the same counter are different presses", async () => {
+  const s = setup();
+  await s.gw.handle(uplink("01 0007 00000000 00000000 00"));
+  await s.gw.handle(uplink("02 0007 00000001"));
+  assert.equal(s.relays.length, 2);
+});
+
+test("presses are processed one at a time", async () => {
+  let active = 0;
+  let max = 0;
+  const s = setup({ relay: async () => { active++; max = Math.max(max, active); await new Promise((r) => setTimeout(r, 5)); active--; return { ok: true, status: 200, result: 0, txHash, ledger: 1 }; } });
+  await Promise.all([1, 2, 3].map((c) => s.gw.handle(uplink(`01 000${c} 00000000 00000000 00`))));
+  assert.equal(max, 1);
+  assert.deepEqual(s.published.map((p) => decodeDownlink(p).counter), [1, 2, 3]);
+});
+
+test("dry run: signs but neither relays nor publishes", async () => {
+  const s = setup({ dryRun: true });
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.ok(s.calls.includes("sign 1060"));
+  assert.ok(!s.calls.includes("relay"));
+  assert.deepEqual(s.published, []);
+  assert.equal(out.dryRun, true);
+  assert.equal(out.downlink.length, 22);
+});
+
+test("a failed downlink publish is logged, not thrown", async () => {
+  const s = setup({ publishFails: true });
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.equal(out.result, Result.Paid);
+});
+
+
+test("simulated uplinks are ignored unless acceptSimulated", async () => {
+  const s = setup();
+  assert.equal(await s.gw.handle(uplink(T1, { simulated: true })), undefined);
+  assert.deepEqual(s.calls, []);
+  const t = setup({ acceptSimulated: true });
+  assert.equal((await t.gw.handle(uplink(T1, { simulated: true })))!.result, Result.Paid);
+});
+
+test("de-dup: fCnt going backwards (reboot/rejoin) forgets answered presses", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1, { fCnt: 50 }));
+  await s.gw.handle(uplink(T1, { fCnt: 51 }));
+  assert.equal(s.relays.length, 1);
+  await s.gw.handle(uplink(T1, { fCnt: 1 })); // new session, counter restarted
+  assert.equal(s.relays.length, 2);
+});
+
+test("de-dup: the key includes devAddr", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1, { devAddr: "260B0001" }));
+  await s.gw.handle(uplink(T1, { devAddr: "260B0002" }));
+  assert.equal(s.relays.length, 2);
+});
+
+test("poll for an answered press re-publishes its downlink; unknown counter does nothing", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1));
+  assert.equal(s.published.length, 1);
+  await s.gw.handle(uplink("03 0011"));
+  assert.equal(s.published.length, 2);
+  assert.deepEqual(s.published[1], s.published[0]);
+  await s.gw.handle(uplink("03 0099"));
+  assert.equal(s.published.length, 2);
+  assert.equal(s.relays.length, 1);
+});
+
+test("deadline: a hanging relay is answered with ERROR and the queue moves on", async () => {
+  const s = setup({ pressDeadlineMs: 50, relay: (req) => (req.invoiceId ? new Promise(() => {}) : Promise.resolve({ ok: true, status: 200, result: 0, txHash, ledger: 1 })) });
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.equal(out.result, Result.Error);
+  assert.equal(out.reason, "deadline");
+  assert.deepEqual(decodeDownlink(s.published[0]!), { result: 6, counter: 17, amountMilli: 50, txPrefix: "00000000" });
+  assert.equal((await s.gw.handle(uplink(T2)))!.result, Result.Paid);
+});
+
+test("deadline: work that is still running never signs or relays afterwards", async () => {
+  let release!: (n: number) => void;
+  const s = setup({ pressDeadlineMs: 30, latestLedger: () => new Promise<number>((r) => (release = r)) });
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.equal(out.reason, "deadline");
+  release(1000);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(!s.calls.some((c) => c.startsWith("sign") || c === "relay"));
+});
+
+test("type 1: coordinates out of range are sent as no fix", async () => {
+  const s = setup();
+  await s.gw.handle(uplink("01 0011 7FFFFFFF 00000000 01"));
+  assert.deepEqual({ lat: s.relays[0]!.record!.lat, lon: s.relays[0]!.record!.lon, fix: s.relays[0]!.record!.fix }, { lat: 0, lon: 0, fix: false });
+});
+
+test("dry run logs the digest but never the signed entry", async () => {
+  const lines: string[] = [];
+  const s = setup({ dryRun: true, logLines: lines });
+  await s.gw.handle(uplink(T1));
+  const all = lines.join("\n");
+  assert.match(all, /"digest":"[0-9a-f]{64}"/);
+  assert.doesNotMatch(all, /authEntry/);
+  assert.doesNotMatch(all, /12\.345678/);
+});

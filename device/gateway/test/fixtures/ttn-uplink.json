@@ -1,0 +1,60 @@
+{
+  "end_device_ids": {
+    "device_id": "heltec-ab02s",
+    "application_ids": {
+      "application_id": "wl55-buton"
+    },
+    "dev_eui": "70B3D57ED0000000",
+    "dev_addr": "260B0000"
+  },
+  "received_at": "2026-12-04T11:40:54.528602986Z",
+  "uplink_message": {
+    "f_port": 10,
+    "f_cnt": 1,
+    "frm_payload": "AQARAAAAAAAAAAAA",
+    "rx_metadata": [
+      {
+        "gateway_ids": {
+          "gateway_id": "example-gateway",
+          "eui": "0000000000000000"
+        },
+        "timestamp": 2206441987,
+        "rssi": -34,
+        "channel_rssi": -34,
+        "snr": 12,
+        "frequency_offset": "162",
+        "channel_index": 7,
+        "received_at": "2026-12-04T11:40:54.283205502Z"
+      }
+    ],
+    "settings": {
+      "data_rate": {
+        "lora": {
+          "bandwidth": 125000,
+          "spreading_factor": 9,
+          "coding_rate": "4/5"
+        }
+      },
+      "frequency": "867900000",
+      "timestamp": 2206441987
+    },
+    "received_at": "2026-12-04T11:40:54.322553241Z",
+    "consumed_airtime": "0.164864s",
+    "network_ids": {
+      "net_id": "000013",
+      "ns_id": "EC656E0000000181",
+      "tenant_id": "ttn",
+      "cluster_id": "eu1",
+      "cluster_address": "eu1.cloud.thethings.network"
+    },
+    "last_battery_percentage": {
+      "value": 68.774704,
+      "received_at": "2026-12-04T11:25:36.713611848Z"
+    }
+  },
+  "correlation_ids": [
+    "as:up:01JEXAMPLE0000000000000000",
+    "gs:uplink:01JEXAMPLE0000000000000000"
+  ],
+  "_fixture_note": "Real TTN v3 uplink shape (heltec-ab02s, 2026-12-04) with payload, IDs and location replaced; correlation_ids added as in MQTT messages."
+}

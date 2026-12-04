@@ -1,0 +1,166 @@
+// The Things Network v3 MQTT: uplinks in, port 11 downlinks out.
+import mqtt from "mqtt";
+import type { Logger } from "pino";
+import { z } from "zod";
+import { DOWNLINK_FPORT } from "./payload.ts";
+
+/** The part of a TTN uplink message the gateway uses. */
+export interface TtnUplink {
+  deviceId: string;
+  devAddr: string | undefined;
+  /** TTN's `as:up:…` correlation ID: the same for every re-delivery of one uplink. */
+  uplinkId: string | undefined;
+  fPort: number;
+  fCnt: number;
+  payload: Buffer;
+  receivedAt: string;
+  simulated: boolean;
+}
+
+// Proto3 JSON omits zero values, so f_cnt 0 or an empty payload arrive as missing fields.
+const UplinkMessage = z.object({
+  end_device_ids: z.object({ device_id: z.string(), dev_addr: z.string().optional() }).loose(),
+  correlation_ids: z.array(z.string()).optional(),
+  received_at: z.string().optional(),
+  simulated: z.boolean().optional(),
+  uplink_message: z
+    .object({
+      f_port: z.number().int().optional(),
+      f_cnt: z.number().int().optional(),
+      frm_payload: z.base64().optional(),
+      received_at: z.string().optional(),
+    })
+    .loose(),
+}).loose();
+
+/** Parses a TTN `…/up` message. Returns undefined for messages that are not data uplinks. */
+export function parseUplink(raw: Buffer | string): TtnUplink | undefined {
+  let json: unknown;
+  try {
+    json = JSON.parse(raw.toString());
+  } catch {
+    return undefined;
+  }
+  const p = UplinkMessage.safeParse(json);
+  if (!p.success) return undefined;
+  const m = p.data;
+  const up = m.uplink_message;
+  return {
+    deviceId: m.end_device_ids.device_id,
+    devAddr: m.end_device_ids.dev_addr,
+    uplinkId: m.correlation_ids?.find((id) => id.startsWith("as:up:")),
+    fPort: up.f_port ?? 0,
+    fCnt: up.f_cnt ?? 0,
+    payload: Buffer.from(up.frm_payload ?? "", "base64"),
+    receivedAt: m.received_at ?? up.received_at ?? new Date().toISOString(),
+    simulated: m.simulated ?? false,
+  };
+}
+
+/** TTN downlink queue message: one unconfirmed, high-priority FPort 11 downlink. */
+export function downlinkMessage(payload: Buffer): string {
+  return JSON.stringify({
+    downlinks: [{ f_port: DOWNLINK_FPORT, frm_payload: payload.toString("base64"), priority: "HIGH", confirmed: false }],
+  });
+}
+
+export interface TtnOptions {
+  host: string;
+  port: number;
+  /** `<app>@<tenant>`, e.g. `wl55-buton@ttn`. */
+  appId: string;
+  deviceId: string;
+  apiKey: string;
+  minBackoffMs?: number;
+  maxBackoffMs?: number;
+}
+
+export function topics(o: Pick<TtnOptions, "appId" | "deviceId">) {
+  const base = `v3/${o.appId}/devices/${o.deviceId}`;
+  // `down/replace` replaces the device's downlink queue, so only the latest answer waits there.
+  return { up: `${base}/up`, down: `${base}/down/replace` };
+}
+
+/** The mqtt.js client surface used here (tests pass a fake). */
+export interface MqttClientLike {
+  on(event: string, listener: (...args: any[]) => void): unknown;
+  subscribe(topic: string, opts: { qos: 0 | 1 }, cb: (err?: Error | null) => void): unknown;
+  publish(topic: string, message: string, opts: { qos: 0 | 1 }, cb: (err?: Error) => void): unknown;
+  end(force?: boolean, cb?: () => void): unknown;
+  options: { reconnectPeriod?: number | undefined };
+}
+export type ConnectFn = (url: string, opts: mqtt.IClientOptions) => MqttClientLike;
+
+/**
+ * MQTT connection with reconnect backoff (doubling from minBackoffMs to maxBackoffMs, reset on
+ * connect). Subscribes again after every connect (clean sessions).
+ */
+export class TtnClient {
+  readonly #opts: Required<TtnOptions>;
+  readonly #log: Logger;
+  readonly #client: MqttClientLike;
+  readonly #topics: { up: string; down: string };
+  #handler: ((up: TtnUplink) => void) | undefined;
+  #backoff: number;
+
+  constructor(opts: TtnOptions, log: Logger, connect: ConnectFn = mqtt.connect as unknown as ConnectFn) {
+    this.#opts = { minBackoffMs: 2000, maxBackoffMs: 60_000, ...opts };
+    this.#log = log;
+    this.#topics = topics(opts);
+    this.#backoff = this.#opts.minBackoffMs;
+    this.#client = connect(`mqtts://${opts.host}:${opts.port}`, {
+      username: opts.appId,
+      password: opts.apiKey,
+      clean: true,
+      keepalive: 60,
+      connectTimeout: 20_000,
+      reconnectPeriod: this.#backoff,
+      protocolVersion: 4,
+    });
+    this.#client.on("connect", () => {
+      this.#backoff = this.#opts.minBackoffMs;
+      this.#client.options.reconnectPeriod = this.#backoff;
+      this.#log.info({ host: opts.host, topic: this.#topics.up }, "ttn connected");
+      this.#client.subscribe(this.#topics.up, { qos: 0 }, (err) => {
+        if (err) this.#log.error({ err: err.message }, "ttn subscribe failed");
+      });
+    });
+    this.#client.on("reconnect", () => {
+      this.#log.warn({ nextRetryMs: this.#backoff }, "ttn reconnecting");
+      this.#backoff = Math.min(this.#backoff * 2, this.#opts.maxBackoffMs);
+      this.#client.options.reconnectPeriod = this.#backoff;
+    });
+    this.#client.on("offline", () => this.#log.warn("ttn offline"));
+    // Never log the error object itself: some mqtt errors echo connect options.
+    this.#client.on("error", (err: Error) => this.#log.error({ err: err.message }, "ttn error"));
+    this.#client.on("message", (topic: string, msg: Buffer) => {
+      if (topic !== this.#topics.up) return;
+      const up = parseUplink(msg);
+      if (!up) {
+        this.#log.warn({ topic, bytes: msg.length }, "ttn message is not a data uplink");
+        return;
+      }
+      if (up.deviceId !== opts.deviceId) return;
+      this.#handler?.(up);
+    });
+  }
+
+  get backoffMs(): number {
+    return this.#backoff;
+  }
+
+  onUplink(handler: (up: TtnUplink) => void): void {
+    this.#handler = handler;
+  }
+
+  /** Queues the downlink (replace semantics). Resolves when the broker accepted it. */
+  publishDownlink(payload: Buffer): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.#client.publish(this.#topics.down, downlinkMessage(payload), { qos: 0 }, (err) => (err ? reject(err) : resolve()));
+    });
+  }
+
+  close(): Promise<void> {
+    return new Promise((resolve) => this.#client.end(false, () => resolve()));
+  }
+}
