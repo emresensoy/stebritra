@@ -51,6 +51,28 @@ describe('loadEnv', () => {
     expect(() => loadEnv({ ...base, GOOGLE_CLIENT_ID: 'x' })).toThrow('GOOGLE_CLIENT_ID');
     expect(loadEnv({ ...base, GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', GOOGLE_REDIRECT_URL: '' }).GOOGLE_CLIENT_ID).toBeUndefined();
   });
+  it('defaults the data hub to testnet USDC with relay and payee unset', () => {
+    const env = loadEnv(base);
+    expect(env.STELLAR_NETWORK).toBe('testnet');
+    expect(env.STELLAR_RPC_URL).toBe('https://soroban-testnet.stellar.org');
+    expect(env.USDC_CONTRACT_ID).toBe('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA');
+    expect(env.DATA_PRICE_STROOPS).toBe(500_000n);
+    expect(env.RELAYER_SECRET).toBeUndefined();
+    expect(loadEnv({ ...base, RELAYER_SECRET: '', DATAHUB_ACCOUNT: '' }).DATAHUB_ACCOUNT).toBeUndefined();
+  });
+  it('refuses mainnet and malformed Stellar keys without echoing them', () => {
+    expect(() => loadEnv({ ...base, STELLAR_NETWORK: 'mainnet' })).toThrow('STELLAR_NETWORK');
+    expect(() => loadEnv({ ...base, USDC_CONTRACT_ID: 'GABC' })).toThrow('USDC_CONTRACT_ID');
+    expect(() => loadEnv({ ...base, DATAHUB_ACCOUNT: 'CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA' })).toThrow('DATAHUB_ACCOUNT');
+    expect(() => loadEnv({ ...base, DATA_PRICE_STROOPS: '0' })).toThrow('DATA_PRICE_STROOPS');
+    try {
+      loadEnv({ ...base, RELAYER_SECRET: 'Snot-a-real-secret' });
+      expect.unreachable();
+    } catch (e) {
+      expect((e as Error).message).toContain('RELAYER_SECRET');
+      expect((e as Error).message).not.toContain('Snot-a-real-secret');
+    }
+  });
   it('names fields but never echoes values on error', () => {
     try {
       loadEnv({ DATABASE_URL: 'mysql://secret-password@host/db' });

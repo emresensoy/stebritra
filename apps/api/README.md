@@ -89,3 +89,31 @@ use; `lastSeenAt` is refreshed at most once per hour.
 **Roles** (`@Authenticated(...roles)`): no hierarchy, list every allowed role. Class-level and
 method-level lists must both allow the user's role; a bare `@Authenticated()` on a method keeps
 the class-level roles.
+
+## Data hub and relay (devices, D-022)
+
+Contract: `docs/protocol/gateway-api.md`. Machine-to-machine JSON, so these routes opt out of the
+CSRF header (`@SkipCsrf()`; they read no cookies). Quote and relay are rate-limited per IP.
+
+| Endpoint | Result |
+|---|---|
+| `POST /v1/data/quote` | 200 invoice (5 min). 404 `unknown_wallet`, 429, 503 `datahub_disabled` without `DATAHUB_ACCOUNT`. |
+| `POST /v1/relay` | 200 `{ ok, txHash, ledger, result: 0 }`; 422 `{ ok: false, result, reason }` (codes as in `lora-payload.md`); 400 `invalid_entry` + `detail`; 404 `unknown_wallet` / `unknown_invoice`; 409 `invoice_paid` / `invoice_expired`; 429; 502 `network` (+ `txHash` when sent but unconfirmed after 30 s); 503 `relay_disabled` without `RELAYER_SECRET`. |
+| `GET /v1/data?wallet=C…&limit=50` | 200 `{ records: [...] }`, newest first, lat/lon rounded to 2 decimals. |
+
+Settings (zod, `src/config.ts`): `STELLAR_NETWORK` (only `testnet`), `STELLAR_RPC_URL`,
+`USDC_CONTRACT_ID`, `RELAYER_SECRET`, `DATAHUB_ACCOUNT`, `DATA_PRICE_STROOPS`. Real values live in
+`/root/secrets/stebritra/stellar.env`; load it in the service unit (`EnvironmentFile=`).
+
+The relayer submits one transaction at a time (in-process queue) and tracks its sequence number.
+On a failed enforcing simulation it simulates the wallet's `preflight(to, amount)` to give the
+reason (#5→1, #6→2, #4→3, #8→4; token balance errors→5; else 6).
+
+Register a device wallet (reads `key()` and `info()` from the chain, read-only):
+
+```sh
+pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s --name "HT-M2808 gateway"
+```
+
+E2E tests mock the RPC. A live testnet test deploys its own throwaway wallet (build the contract
+first): `STEBRITRA_LIVE_TESTS=1 DATABASE_URL=…_test… pnpm test:e2e test/datahub.live.e2e-spec.ts`.

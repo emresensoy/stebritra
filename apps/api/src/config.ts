@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
+import { StrKey } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 // In development `.env` is a symlink to /root/secrets/stebritra/db.env (never committed).
@@ -70,6 +71,28 @@ const Env = z
     MAIL_FROM: z.string().min(3).default('Stebritra <noreply@stebritra.com>'),
     EMAIL_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
     EMAIL_POLL_INTERVAL_MS: z.coerce.number().int().min(250).default(3000),
+
+    // ── stellar / data hub (D-022). Real values: /root/secrets/stebritra/stellar.env ──
+    /** Testnet only; there is no mainnet configuration. */
+    STELLAR_NETWORK: z.enum(['testnet']).default('testnet'),
+    STELLAR_RPC_URL: z.url({ protocol: /^https?$/ }).default('https://soroban-testnet.stellar.org'),
+    /** Stellar Asset Contract of the token devices pay with (testnet USDC). */
+    USDC_CONTRACT_ID: z
+      .string()
+      .refine((v) => StrKey.isValidContract(v), 'must be a C-address')
+      .default('CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA'),
+    /** Fee-paying account of the relay (S-secret). Unset = `POST /v1/relay` answers 503. */
+    RELAYER_SECRET: z.preprocess(
+      (v) => (v === '' ? undefined : v),
+      z.string().refine((v) => StrKey.isValidEd25519SecretSeed(v), 'must be an S-secret').optional(),
+    ),
+    /** Data service account that devices pay (G-address). Unset = quote and relay answer 503. */
+    DATAHUB_ACCOUNT: z.preprocess(
+      (v) => (v === '' ? undefined : v),
+      z.string().refine((v) => StrKey.isValidEd25519PublicKey(v), 'must be a G-address').optional(),
+    ),
+    /** Price of storing one record, token base units (7 decimals). Default 0.05 USDC. */
+    DATA_PRICE_STROOPS: z.coerce.bigint().min(1n).max(BigInt(Number.MAX_SAFE_INTEGER)).default(500_000n),
   })
   .superRefine((env, ctx) => {
     if (env.NODE_ENV === 'production' && !env.APP_BASE_URL) {
