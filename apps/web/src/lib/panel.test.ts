@@ -10,6 +10,7 @@ import {
   parsePayees,
   parseUnits,
   reasonLabel,
+  REASON_LABELS,
   shortAddress,
   spentPercent,
   toUsdcBaseUnits,
@@ -118,6 +119,14 @@ describe("addresses and labels", () => {
     expect(shortAddress(G)).toBe("GCNR…WC32");
     expect(reasonLabel("PayeeNotAllowed")).toBe("Recipient not on the payee list");
     expect(reasonLabel("Unknown")).toBe("Unknown");
+  });
+
+  it("labels every refusal the relay or a gateway preflight report can store", () => {
+    const reasons = ["OverPerTxLimit", "OverDailyLimit", "PayeeNotAllowed", "KeyRevoked", "InsufficientBalance", "Error"];
+    for (const r of reasons) {
+      expect(REASON_LABELS[r], r).toBeTruthy();
+      expect(reasonLabel(r)).not.toBe(r);
+    }
   });
 });
 
