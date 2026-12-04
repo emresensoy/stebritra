@@ -144,9 +144,10 @@ export class Chain {
   /**
    * The authorization entry a transfer needs, built locally (unsigned, random nonce). `v2` selects
    * `SorobanCredentials::AddressV2`, which testnet simulation returns since 2026-12; both kinds
-   * carry the same fields and are signed the same way by `authorizeEntry`.
+   * carry the same fields and are signed the same way by `authorizeEntry`. Defaults to V2, the
+   * kind the relay also sees for type 1 payments; both kinds verified on testnet.
    */
-  localEntry(to: string, amount: bigint, nonce?: bigint, v2 = false): xdr.SorobanAuthorizationEntry {
+  localEntry(to: string, amount: bigint, nonce?: bigint, v2 = true): xdr.SorobanAuthorizationEntry {
     const creds = new xdr.SorobanAddressCredentials({
       address: new Address(this.cfg.wallet).toScAddress(),
       nonce: nonce ?? randomBytes(8).readBigInt64BE(),

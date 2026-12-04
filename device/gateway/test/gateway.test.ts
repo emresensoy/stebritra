@@ -121,12 +121,12 @@ const T2 = "02 0012 0000C350"; // counter 18, 50 USDC
 
 function decodeEntry(b64: string) {
   const e = xdr.SorobanAuthorizationEntry.fromXDR(b64, "base64");
-  assert.equal(e.credentials.type, "sorobanCredentialsAddress");
-  if (e.credentials.type !== "sorobanCredentialsAddress") throw new Error();
+  assert.equal(e.credentials.type, "sorobanCredentialsAddressV2");
+  if (e.credentials.type !== "sorobanCredentialsAddressV2") throw new Error();
   const fn = e.rootInvocation.function;
   assert.equal(fn.type, "sorobanAuthorizedFunctionTypeContractFn");
   const args = (fn.value as xdr.InvokeContractArgs).args.map((a) => scValToNative(a));
-  return { entry: e, creds: e.credentials.address, args, functionName: (fn.value as xdr.InvokeContractArgs).functionName.toString() };
+  return { entry: e, creds: e.credentials.addressV2, args, functionName: (fn.value as xdr.InvokeContractArgs).functionName.toString() };
 }
 
 test("type 1: quote → preflight → simulate → sign → relay with invoice and record → PAID downlink", async () => {

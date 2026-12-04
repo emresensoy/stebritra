@@ -56,6 +56,7 @@ const RelayRejected = z.object({
   reason: z.string().optional(),
   txHash: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(),
 });
+const TxHashBody = z.object({ txHash: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(), ledger: z.number().int().optional() }).loose();
 const ErrorBody = z.object({ error: z.string().optional(), message: z.unknown().optional() }).loose();
 
 export interface ServiceOptions {
@@ -125,6 +126,15 @@ export class ServiceClient {
       }
       return { ok: false, status: 422, result: Result.Error, reason: "bad_relay_response" };
     }
-    return { ok: false, status: r.status, result: Result.Error, reason: ServiceClient.errorOf(r.json, r.status) };
+    // Other errors (400 invalid_entry, 404 unknown_wallet/unknown_invoice, 409 invoice_*, 429,
+    // 502 network, 503 relay_disabled) → ERROR, except 409 invoice_paid with a tx hash: that
+    // invoice was already paid on-chain, so the press counts as paid.
+    const reason = ServiceClient.errorOf(r.json, r.status);
+    const tx = TxHashBody.safeParse(r.json);
+    const txHash = tx.success ? tx.data.txHash?.toLowerCase() : undefined;
+    if (r.status === 409 && reason === "invoice_paid" && txHash) {
+      return { ok: true, status: r.status, result: 0, txHash, ledger: tx.success ? (tx.data.ledger ?? 0) : 0 };
+    }
+    return { ok: false, status: r.status, result: Result.Error, reason, txHash };
   }
 }

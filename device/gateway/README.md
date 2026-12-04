@@ -30,6 +30,18 @@ Duplicates:
 - Presses are handled one at a time. Chip signing is serialized as well, because the I2C bus is
   shared with the PMIC. After a transient chip error (exit 3/4) there is one retry, after 1 s.
 
+Relay answers: 200 → result 0. 422 → the result code it carries. 409 `invoice_paid` with a `txHash`
+→ paid. Every other error (400, 404 `unknown_wallet`/`unknown_invoice`, 409 `invoice_expired`/
+`invoice_pending`, 429, 502 `network`, 503 `relay_disabled`, timeouts) → 6 `ERROR`.
+
+Auth entries: testnet simulation returns `SorobanCredentials::AddressV2`. The gateway accepts V1 and
+V2 from simulation and builds type 2 entries as V2. Both kinds were verified on testnet.
+
+Known limits:
+- If the relay times out, the payment may still have gone through. The device then shows `ERROR`,
+  and the same press is not paid again within the window.
+- The duplicate memory is in RAM only, so it is lost when the daemon restarts.
+
 ## Files
 
 - `src/payload.ts`: LoRa codec (uplink types 1–3, 11-byte downlink, amount units).
@@ -52,8 +64,8 @@ Duplicates:
 | `SERVICE_URL` | `https://app.stebritra.com/api` | `SERVICE_TIMEOUT_MS` 10 s, `RELAY_TIMEOUT_MS` 45 s |
 | `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | `NETWORK_PASSPHRASE` = testnet |
 | `WALLET_ID`, `USDC_SAC` | required | C-addresses |
-| `ATTACKER_ACCOUNT` | required | G-address that is not on the payee list (type 2) |
-| `SIM_SOURCE_ACCOUNT` | `ATTACKER_ACCOUNT` | any existing account; used only as the source of simulations |
+| `ATTACKER_ACCOUNT` | required | G-address that is not on the payee list (type 2); demo: `GAKGD3B5…T4IFTLM` |
+| `SIM_SOURCE_ACCOUNT` | relayer `GAEPX4JT…V6RHTWB` | public key of any funded account; used only as the source of simulations |
 | `AUTH_EXPIRATION_LEDGERS` | 60 | latest ledger + N (the relay accepts ≤ 120) |
 | `MAX_QUOTE_AMOUNT` | `10000000` (1 USDC) | the gateway refuses larger quotes |
 | `SIGNER` | `chip` | `software` needs `SOFTWARE_KEY_FILE` (64 hex chars) |

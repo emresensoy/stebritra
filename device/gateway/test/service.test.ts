@@ -69,12 +69,21 @@ test("relay: 422 rejections keep the result code", async () => {
   assert.equal((await client(fakeFetch(422, { ok: false, result: 9 })).relay({ authEntry: "A" })).result, Result.Error);
 });
 
+test("relay: 409 invoice_paid with a tx hash counts as paid; 502 keeps its tx hash", async () => {
+  assert.deepEqual(await client(fakeFetch(409, { error: "invoice_paid", txHash: txHash.toUpperCase(), ledger: 9 })).relay({ authEntry: "A" }), { ok: true, status: 409, result: 0, txHash, ledger: 9 });
+  assert.deepEqual(await client(fakeFetch(502, { error: "network", txHash })).relay({ authEntry: "A" }), { ok: false, status: 502, result: Result.Error, reason: "network", txHash });
+});
+
 test("relay: other HTTP errors and bad bodies map to ERROR", async () => {
   const cases: [number, unknown, string][] = [
     [400, { error: "invalid_entry", detail: "x" }, "invalid_entry"],
     [404, { error: "unknown_wallet" }, "unknown_wallet"],
     [409, { error: "invoice_paid" }, "invoice_paid"],
     [409, { error: "invoice_expired" }, "invoice_expired"],
+    [409, { error: "invoice_pending" }, "invoice_pending"],
+    [409, { error: "invoice_paid" }, "invoice_paid"],
+    [404, { error: "unknown_invoice" }, "unknown_invoice"],
+    [503, { error: "relay_disabled" }, "relay_disabled"],
     [429, { error: "rate_limited" }, "rate_limited"],
     [502, { error: "network" }, "network"],
     [503, "<html>", "http_503"],

@@ -21,7 +21,8 @@ test("defaults and the TTN app/tenant", () => {
   assert.equal(c.HW_SLOT, undefined);
   assert.equal(c.DEDUP_WINDOW_SEC, 600);
   assert.equal(c.AUTH_EXPIRATION_LEDGERS, 60);
-  assert.equal(c.simSource, base.ATTACKER_ACCOUNT);
+  assert.equal(c.simSource, "GAEPX4JTCCF4HNBWWTMCE57NE5YLKRKFW5OMBZ3QGKX7BREMWV6RHTWB");
+  assert.equal(loadConfig({ ...base, SIM_SOURCE_ACCOUNT: base.ATTACKER_ACCOUNT }).simSource, base.ATTACKER_ACCOUNT);
   assert.equal(c.dryRun, false);
   assert.equal(loadConfig({ ...base, TTN_APP_ID: "app@tenant" }).ttnAppFull, "app@tenant");
   assert.equal(loadConfig({ ...base, HW_SLOT: "1" }).HW_SLOT, 1);

@@ -30,10 +30,10 @@ const EnvSchema = z.object({
   /** "Attacker" payee for the type 2 (hacked firmware) demo. Must not be on the wallet's payee list. */
   ATTACKER_ACCOUNT: accountId,
   /**
-   * Source account for simulations only (never signs, never pays). Any existing account works; the
-   * gateway holds no XLM. Defaults to ATTACKER_ACCOUNT.
+   * Source account for simulations only (public key; never signs, never pays). Any funded account
+   * works; the gateway holds no XLM. Defaults to the Stebritra relayer account.
    */
-  SIM_SOURCE_ACCOUNT: accountId.optional(),
+  SIM_SOURCE_ACCOUNT: accountId.default("GAEPX4JTCCF4HNBWWTMCE57NE5YLKRKFW5OMBZ3QGKX7BREMWV6RHTWB"),
   /** Signature expiration = latest ledger + this. The relay accepts at most +120. */
   AUTH_EXPIRATION_LEDGERS: int(10, 120, 60),
   /** Largest quote the gateway accepts without operator action, USDC base units (default 1 USDC). */
@@ -82,5 +82,5 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { dryRun?
   if (cfg.SIGNER === "software" && !cfg.SOFTWARE_KEY_FILE) throw new Error("invalid configuration: SIGNER=software needs SOFTWARE_KEY_FILE");
   if (cfg.WALLET_ID === cfg.USDC_SAC) throw new Error("invalid configuration: WALLET_ID equals USDC_SAC");
   const ttnAppFull = cfg.TTN_APP_ID.includes("@") ? cfg.TTN_APP_ID : `${cfg.TTN_APP_ID}@ttn`;
-  return { ...cfg, ttnAppFull, simSource: cfg.SIM_SOURCE_ACCOUNT ?? cfg.ATTACKER_ACCOUNT, dryRun: opts.dryRun ?? false };
+  return { ...cfg, ttnAppFull, simSource: cfg.SIM_SOURCE_ACCOUNT, dryRun: opts.dryRun ?? false };
 }

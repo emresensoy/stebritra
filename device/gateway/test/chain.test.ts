@@ -67,7 +67,7 @@ test("preflight: ok with the remaining budget, mapped rejection, RPC failure", a
 test("simulatedEntry: accepts exactly the expected transfer entry", async () => {
   const chain = new Chain(cfg, fakeRpc(() => ({ result: { auth: [chain.localEntry(payee, 500_000n)] } })).rpc);
   const entry = await chain.simulatedEntry(payee, 500_000n);
-  assert.equal(entry.credentials.type, "sorobanCredentialsAddress");
+  assert.equal(entry.credentials.type, "sorobanCredentialsAddressV2");
 });
 
 test("simulatedEntry: accepts AddressV2 credentials (current testnet simulation) and signs them", async () => {
@@ -122,7 +122,7 @@ test("localEntry: random nonce, unsigned, transfer(wallet, to, amount) with no s
 test("signEntry: wallet signature is the signer's raw 64-byte low-S r||s over the payload", async () => {
   const signer = new SoftwareSigner(randomBytes(32));
   const chain = new Chain(cfg);
-  const entry = chain.localEntry(payee, 500_000n);
+  const entry = chain.localEntry(payee, 500_000n, undefined, false); // V1 credentials
   const { entry: signed, digest } = await chain.signEntry(entry, signer, 1060);
   assert.equal(digest.length, 32);
   assert.equal(signed.credentials.type, "sorobanCredentialsAddress");
