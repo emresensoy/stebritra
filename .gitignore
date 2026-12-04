@@ -32,3 +32,6 @@ apps/api/src/generated/
 # Soroban build output
 /contracts/target/
 /contracts/*/test_snapshots/
+
+# Private ops notes (server details not for the public repo)
+/ops-private/

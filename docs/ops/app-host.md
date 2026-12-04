@@ -2,7 +2,7 @@
 
 | Item | Value |
 |---|---|
-| DNS | Hetzner DNS, A record `app` → SERVER_IP |
+| DNS | Hetzner DNS, A record `app` → this server |
 | nginx site | `/etc/nginx/sites-available/stebritra-app` (own file; other sites untouched) |
 | Routing | `/api/*` → `127.0.0.1:3111` with `/api` stripped; everything else → `127.0.0.1:3110` |
 | Client IP | `X-Forwarded-For $remote_addr` (set, not appended); API `TRUST_PROXY` = loopback |
