@@ -32,9 +32,20 @@ export class RelayerSettings {
   pollIntervalMs = 1_000;
   /** Inclusion fee bid, stroops. */
   inclusionFee = 10_000;
-  /** Refuse to pay more than this resource fee for one transfer (stroops, 1 XLM). */
-  maxResourceFee = 10_000_000n;
+  /** Refuse to pay more than this resource fee for one transfer (stroops, 0.1 XLM). */
+  maxResourceFee = 1_000_000n;
+  /** Relay jobs queued or running; beyond this the relay answers 503 `busy`. */
+  maxQueue = 20;
+  /** Period of the pending-invoice sweep (0 = off; tests call it directly). */
+  sweepIntervalMs = 30_000;
 }
+
+/** Called after signing and before sending (e.g. to mark the invoice pending first). */
+export interface PayHooks {
+  beforeSend(txHash: string, txExpiresAt: Date): Promise<void>;
+}
+
+type SimCheck = { ok: true; sim: rpc.Api.SimulateTransactionSuccessResponse } | { ok: false; cause: string };
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -46,7 +57,9 @@ function message(e: unknown): string {
  * wallet's `__check_auth`), assembles, signs, sends and waits for the result.
  *
  * One submission is in flight at a time (`exclusive`): the relayer account's sequence number is
- * tracked here and only advanced when a transaction was accepted by the RPC.
+ * tracked here and only advanced when a transaction was accepted by the RPC. Entries are first
+ * simulated outside that section (`precheck`), so failing entries (bad signatures, limits) never
+ * wait in or hold up the queue.
  */
 @Injectable()
 export class RelayerService {
@@ -79,6 +92,21 @@ export class RelayerService {
     return this.queue.run(job);
   }
 
+  /** True when the queue is full: the caller should answer 503 `busy`. */
+  get busy(): boolean {
+    return this.queue.pending >= this.settings.maxQueue;
+  }
+
+  /**
+   * Enforcing simulation outside the exclusive section: null if the payment would go through now,
+   * else the rejection (mapped through `preflight`). RPC failures throw NetworkError.
+   */
+  async precheck(p: ValidEntry): Promise<PaymentOutcome | null> {
+    const kp = this.requireKeypair();
+    const check = await this.simulate(p, await this.currentSequence(kp.publicKey()));
+    return check.ok ? null : this.reject(p, check.cause);
+  }
+
   async latestLedger(): Promise<number> {
     try {
       return (await this.rpcServer.getLatestLedger()).sequence;
@@ -91,35 +119,19 @@ export class RelayerService {
    * Submits the payment and waits for it. Call inside `exclusive`. Rejections (wallet limits,
    * balance, failed transaction) come back as `{ ok: false }`; RPC failures throw NetworkError.
    */
-  async pay(p: ValidEntry): Promise<PaymentOutcome> {
-    const kp = this.keypair;
-    if (!kp) throw new Error('relayer disabled');
+  async pay(p: ValidEntry, hooks?: PayHooks): Promise<PaymentOutcome> {
+    const kp = this.requireKeypair();
     for (let attempt = 0; ; attempt++) {
       const seq = await this.currentSequence(kp.publicKey());
-      const tx = new TransactionBuilder(new Account(kp.publicKey(), seq), {
-        fee: String(this.settings.inclusionFee),
-        networkPassphrase: this.passphrase,
-      })
-        .addOperation(Operation.invokeHostFunction({ func: p.hostFunction, auth: [p.entry] }))
-        .setTimeout(60)
-        .build();
+      // Simulated again here: the chain may have changed since `precheck` (e.g. the daily budget).
+      const check = await this.simulate(p, seq);
+      if (!check.ok) return this.reject(p, check.cause);
 
-      let sim: rpc.Api.SimulateTransactionResponse;
-      try {
-        sim = await this.rpcServer.simulateTransaction(tx);
-      } catch (e) {
-        throw new NetworkError(`simulateTransaction: ${message(e)}`);
-      }
-      if (rpc.Api.isSimulationError(sim)) return this.reject(p, sim.error);
-      if (rpc.Api.isSimulationRestore(sim)) return this.reject(p, 'state archived: restore needed');
-      if (BigInt(sim.minResourceFee) > this.settings.maxResourceFee) {
-        return this.reject(p, `resource fee ${sim.minResourceFee} above the relayer limit`);
-      }
-
-      const ready = rpc.assembleTransaction(tx, sim).build();
+      const ready = rpc.assembleTransaction(this.build(p, seq), check.sim).build();
       ready.sign(kp);
       const hash = Buffer.from(ready.hash()).toString('hex');
       const expiresAt = new Date(Number(ready.timeBounds?.maxTime ?? 0) * 1000);
+      await hooks?.beforeSend(hash, expiresAt);
 
       let sent: rpc.Api.SendTransactionResponse;
       try {
@@ -140,6 +152,37 @@ export class RelayerService {
       this.sequence = (BigInt(seq) + 1n).toString();
       return this.waitFor(p, hash, expiresAt);
     }
+  }
+
+  private requireKeypair(): Keypair {
+    if (!this.keypair) throw new Error('relayer disabled');
+    return this.keypair;
+  }
+
+  private build(p: ValidEntry, seq: string) {
+    return new TransactionBuilder(new Account(this.requireKeypair().publicKey(), seq), {
+      fee: String(this.settings.inclusionFee),
+      networkPassphrase: this.passphrase,
+    })
+      .addOperation(Operation.invokeHostFunction({ func: p.hostFunction, auth: [p.entry] }))
+      .setTimeout(60)
+      .build();
+  }
+
+  /** Enforcing simulation (runs the wallet's `__check_auth`) and the resource-fee cap. */
+  private async simulate(p: ValidEntry, seq: string): Promise<SimCheck> {
+    let sim: rpc.Api.SimulateTransactionResponse;
+    try {
+      sim = await this.rpcServer.simulateTransaction(this.build(p, seq));
+    } catch (e) {
+      throw new NetworkError(`simulateTransaction: ${message(e)}`);
+    }
+    if (rpc.Api.isSimulationError(sim)) return { ok: false, cause: sim.error };
+    if (rpc.Api.isSimulationRestore(sim)) return { ok: false, cause: 'state archived: restore needed' };
+    if (BigInt(sim.minResourceFee) > this.settings.maxResourceFee) {
+      return { ok: false, cause: `resource fee ${sim.minResourceFee} above the relayer limit` };
+    }
+    return { ok: true, sim };
   }
 
   /** Status of an earlier transaction (pending invoices). RPC failures throw NetworkError. */

@@ -3,7 +3,7 @@ import { calledFunction, invocation, makeEntry, randomContractId, simError, simS
 import { SerialQueue } from '../common/serial-queue.js';
 import type { Env } from '../config.js';
 import { decodeDeviceKey } from '../devices/wallet-key.js';
-import { InvalidEntryError, MAX_EXPIRY_LEDGERS, validateAuthEntry } from './entry-validation.js';
+import { InvalidEntryError, MAX_EXPIRY_LEDGERS, parseAuthEntry, validateAuthEntry } from './entry-validation.js';
 import { canTransition, checkInvoiceForPayment, effectiveStatus, PENDING_GRACE_MS, resolvePending, SETTLEABLE } from './invoice-state.js';
 import { NetworkError, RelayerService, RelayerSettings } from './relayer.service.js';
 import { contractErrorCode, mapPaymentFailure } from './results.js';
@@ -54,6 +54,44 @@ describe('validateAuthEntry', () => {
     rejects(await makeEntry({ ...base, credentials: 'sourceAccount' }), /address credentials/);
     rejects(await makeEntry({ ...base, signature: null }), /signature must be 64 bytes/);
     rejects(await makeEntry({ ...base, signature: new Uint8Array(65) }), /signature must be 64 bytes/);
+  });
+
+  it('rejects delegated credentials (addressWithDelegates)', async () => {
+    const plain = xdr.SorobanAuthorizationEntry.fromXDR(await makeEntry(base), 'base64');
+    const creds = (plain.credentials as xdr.SorobanCredentialsAddress).address;
+    const delegated = new xdr.SorobanAuthorizationEntry({
+      credentials: xdr.SorobanCredentials.sorobanCredentialsAddressWithDelegates(
+        new xdr.SorobanAddressCredentialsWithDelegates({
+          addressCredentials: creds,
+          delegates: [
+            new xdr.SorobanDelegateSignature({
+              address: new Address(Keypair.random().publicKey()).toScAddress(),
+              signature: xdr.ScVal.scvBytes(new Uint8Array(64)),
+              nestedDelegates: [],
+            }),
+          ],
+        }),
+      ),
+      rootInvocation: plain.rootInvocation,
+    });
+    rejects(delegated.toXDR('base64'), /address credentials, got sorobanCredentialsAddressWithDelegates/);
+  });
+
+  it('rejects a muxed recipient', async () => {
+    const muxed = xdr.ScVal.scvAddress(
+      xdr.ScAddress.scAddressTypeMuxedAccount(new xdr.MuxedEd25519Account({ id: 7n, ed25519: Keypair.random().rawPublicKey() })),
+    );
+    const args = [new Address(WALLET).toScVal(), muxed, nativeToScVal(5n, { type: 'i128' })];
+    rejects(await makeEntry({ ...base, args }), /to must be a plain account or contract address/);
+  });
+
+  it('parses without chain data and hashes the canonical entry', async () => {
+    const b64 = await makeEntry({ ...base, expirationLedger: 1 });
+    const v = parseAuthEntry(b64, { token: USDC });
+    expect(v.expirationLedger).toBe(1);
+    expect(v.entryHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(parseAuthEntry(b64, { token: USDC }).entryHash).toBe(v.entryHash);
+    expect(parseAuthEntry(await makeEntry(base), { token: USDC }).entryHash).not.toBe(v.entryHash);
   });
 
   it('rejects a G-account as the signer', async () => {
@@ -252,6 +290,47 @@ describe('RelayerService', () => {
   async function entry(amount = 500_000n) {
     return validateAuthEntry(await makeEntry({ ...base, amount }), rules);
   }
+
+  it('precheck: null when the enforcing simulation passes, else the mapped rejection; never sends', async () => {
+    const r = fakeRpc();
+    const s = service(r);
+    await expect(s.precheck(await entry())).resolves.toBeNull();
+    r.simulateTransaction.mockImplementation(async (tx) =>
+      calledFunction(tx as never) === 'preflight' ? simError('HostError: Error(Contract, #5)') : simError('HostError: Error(Auth, InvalidAction)'),
+    );
+    await expect(s.precheck(await entry())).resolves.toMatchObject({ ok: false, result: 1, reason: 'OverPerTxLimit' });
+    expect(r.sendTransaction).not.toHaveBeenCalled();
+  });
+
+  it('calls beforeSend with the hash and time bound before sending; a failing hook stops the send', async () => {
+    const r = fakeRpc();
+    const s = service(r);
+    const order: string[] = [];
+    r.sendTransaction.mockImplementation(async (tx: { hash(): Uint8Array }) => {
+      order.push('send');
+      return { status: 'PENDING', hash: Buffer.from(tx.hash()).toString('hex') };
+    });
+    let seen = '';
+    const out = await s.pay(await entry(), {
+      beforeSend: async (hash, exp) => {
+        order.push('hook');
+        seen = hash;
+        expect(exp.getTime()).toBeGreaterThan(Date.now());
+      },
+    });
+    expect(order).toEqual(['hook', 'send']);
+    expect(out).toMatchObject({ ok: true, txHash: seen });
+    await expect(s.pay(await entry(), { beforeSend: async () => Promise.reject(new Error('db down')) })).rejects.toThrow('db down');
+    expect(r.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('caps the resource fee at 0.1 XLM', async () => {
+    const r = fakeRpc();
+    r.simulateTransaction.mockImplementation(async (tx) => (calledFunction(tx as never) === 'preflight' ? simSuccess() : simSuccess(undefined, '1000001')));
+    expect(await service(r).precheck(await entry())).toMatchObject({ ok: false, result: 6 });
+    r.simulateTransaction.mockImplementation(async () => simSuccess(undefined, '1000000'));
+    expect(await service(r).precheck(await entry())).toBeNull();
+  });
 
   it('submits from the relayer account and returns the ledger; the sequence advances locally', async () => {
     const r = fakeRpc();

@@ -1,7 +1,8 @@
 import { Module } from '@nestjs/common';
 import { DevicesModule } from '../devices/devices.module.js';
-import { DatahubController, DatahubRateLimits } from './datahub.controller.js';
+import { DatahubController } from './datahub.controller.js';
 import { DatahubService } from './datahub.service.js';
+import { DatahubRateLimits } from './rate-limits.js';
 import { RelayerService, RelayerSettings } from './relayer.service.js';
 
 /** Data hub (D-022): quotes, fee-sponsored device payments (relay), paid records. */

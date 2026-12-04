@@ -1,11 +1,12 @@
-import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Injectable, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpException, HttpStatus, Post, Query, Req, Res } from '@nestjs/common';
 import { StrKey } from '@stellar/stellar-sdk';
 import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { SkipCsrf } from '../common/csrf.guard.js';
-import { ipKey, RateLimiter } from '../common/rate-limiter.js';
+import { ipKey } from '../common/rate-limiter.js';
 import { DatahubService } from './datahub.service.js';
 import { MAX_ENTRY_BASE64 } from './entry-validation.js';
+import { DatahubRateLimits } from './rate-limits.js';
 
 const WalletId = z.string().refine((v) => StrKey.isValidContract(v), 'must be a C-address');
 
@@ -37,13 +38,6 @@ const DataQuery = z.object({
   wallet: WalletId,
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
-
-/** Per-IP limits (in memory, per API process). Tests replace them. */
-@Injectable()
-export class DatahubRateLimits {
-  readonly quote = new RateLimiter(30, 60_000);
-  readonly relay = new RateLimiter(30, 60_000);
-}
 
 function tooMany(): HttpException {
   return new HttpException({ error: 'rate_limited' }, HttpStatus.TOO_MANY_REQUESTS);
@@ -84,7 +78,8 @@ export class DatahubController {
 
   /** Paid records, newest first. Public in the demo; lat/lon rounded to 2 decimals. */
   @Get('data')
-  records(@Query({ schema: DataQuery }) q: z.infer<typeof DataQuery>) {
+  records(@Query({ schema: DataQuery }) q: z.infer<typeof DataQuery>, @Req() req: Request) {
+    if (!this.limits.data.consume(ipKey(req.ip))) throw tooMany();
     return this.datahub.records(q.wallet, q.limit);
   }
 }

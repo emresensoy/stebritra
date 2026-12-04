@@ -93,21 +93,25 @@ the class-level roles.
 ## Data hub and relay (devices, D-022)
 
 Contract: `docs/protocol/gateway-api.md`. Machine-to-machine JSON, so these routes opt out of the
-CSRF header (`@SkipCsrf()`; they read no cookies). Quote and relay are rate-limited per IP.
+CSRF header (`@SkipCsrf()`; they read no cookies). Rate limits: quote and relay per IP, relay also
+per wallet (30/hour), `GET /v1/data` per IP (`src/datahub/rate-limits.ts`).
 
 | Endpoint | Result |
 |---|---|
-| `POST /v1/data/quote` | 200 invoice (5 min). 404 `unknown_wallet`, 429, 503 `datahub_disabled` without `DATAHUB_ACCOUNT`. |
-| `POST /v1/relay` | 200 `{ ok, txHash, ledger, result: 0 }`; 422 `{ ok: false, result, reason }` (codes as in `lora-payload.md`); 400 `invalid_entry` + `detail`; 404 `unknown_wallet` / `unknown_invoice`; 409 `invoice_paid` / `invoice_expired` / `invoice_pending`; 429; 502 `network` (+ `txHash` when sent but unconfirmed after 30 s: the invoice becomes `pending`, see gateway-api.md "Pending payments"); 503 `relay_disabled` without `RELAYER_SECRET`. |
+| `POST /v1/data/quote` | 200 invoice (5 min; at most 20 open per wallet, the oldest expire). 404 `unknown_wallet`, 429, 503 `datahub_disabled` without `DATAHUB_ACCOUNT`. |
+| `POST /v1/relay` | 200 `{ ok, txHash, ledger, result: 0 }`; 422 `{ ok: false, result, reason }` (codes as in `lora-payload.md`); 400 `invalid_entry` + `detail`; 404 `unknown_wallet` / `unknown_invoice`; 409 `invoice_paid` / `invoice_expired` / `invoice_pending`; 429; 500 `not_recorded` + `txHash`; 502 `network` (+ `txHash` when sent but unconfirmed after 30 s; see gateway-api.md "Pending payments"); 503 `relay_disabled` without `RELAYER_SECRET`, `busy` when the queue is full. |
 | `GET /v1/data?wallet=C…&limit=50` | 200 `{ records: [...] }`, newest first, lat/lon rounded to 2 decimals. |
 
 Settings (zod, `src/config.ts`): `STELLAR_NETWORK` (only `testnet`), `STELLAR_RPC_URL`,
 `USDC_CONTRACT_ID`, `RELAYER_SECRET`, `DATAHUB_ACCOUNT`, `DATA_PRICE_STROOPS`. Real values live in
 `/root/secrets/stebritra/stellar.env`; load it in the service unit (`EnvironmentFile=`).
 
-The relayer submits one transaction at a time (in-process queue) and tracks its sequence number.
-On a failed enforcing simulation it simulates the wallet's `preflight(to, amount)` to give the
-reason (#5→1, #6→2, #4→3, #8→4; token balance errors→5; else 6).
+The enforcing simulation runs before the queue, so failing entries never wait in it. The queue
+holds at most 20 jobs, sends one transaction at a time and tracks the relayer's sequence number.
+The invoice is marked `pending` with the signed transaction's hash before sending. A sweep every
+30 s settles or reopens pending invoices. On a failed simulation the relayer simulates the wallet's
+`preflight(to, amount)` to give the reason (#5→1, #6→2, #4→3, #8→4; token balance errors→5; else
+6). The resource fee is capped at 0.1 XLM per payment.
 
 Register a device wallet (reads `key()` and `info()` from the chain, read-only):
 

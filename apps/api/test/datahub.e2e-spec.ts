@@ -5,7 +5,8 @@ import request from 'supertest';
 import { AppModule } from '../src/app.module.js';
 import { RateLimiter } from '../src/common/rate-limiter.js';
 import { ENV, loadEnv, type Env } from '../src/config.js';
-import { DatahubRateLimits } from '../src/datahub/datahub.controller.js';
+import { DatahubService, MAX_OPEN_INVOICES } from '../src/datahub/datahub.service.js';
+import { DatahubRateLimits } from '../src/datahub/rate-limits.js';
 import { RelayerSettings } from '../src/datahub/relayer.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 import { STELLAR_RPC } from '../src/stellar/soroban.js';
@@ -40,12 +41,17 @@ async function makeApp(env: Env, fake: FakeRpc): Promise<NestExpressApplication>
     .overrideProvider(STELLAR_RPC)
     .useValue(fake)
     .overrideProvider(RelayerSettings)
-    .useValue(Object.assign(new RelayerSettings(), { pollIntervalMs: 5, pollTimeoutMs: 200 }))
+    .useValue(Object.assign(new RelayerSettings(), { pollIntervalMs: 5, pollTimeoutMs: 200, sweepIntervalMs: 0 }))
     .compile();
   const app = mod.createNestApplication<NestExpressApplication>({ logger: ['error'] });
   await app.init();
-  Object.assign(app.get(DatahubRateLimits), { quote: new RateLimiter(10_000, 60_000), relay: new RateLimiter(10_000, 60_000) });
+  resetLimits(app);
   return app;
+}
+
+function resetLimits(app: NestExpressApplication) {
+  const big = () => new RateLimiter(10_000, 60_000);
+  Object.assign(app.get(DatahubRateLimits), { quote: big(), relay: big(), relayWallet: big(), data: big() });
 }
 
 const baseEnv = (): Env => ({
@@ -210,28 +216,35 @@ describe('data hub: quote, relay, records (e2e)', () => {
       await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'open', txHash: null });
     });
 
-    describe('pending invoices (sent, not confirmed within 30 s)', () => {
-      /** Relays a fresh entry for the quote and expects `status` (and `body` if given). */
-      async function relayFor(q: { invoiceId: string; payTo: string; amount: string }, counter: number, status: number, body?: object) {
-        const authEntry = await entryFor(q);
-        const req = http.post('/v1/relay').send({ authEntry, invoiceId: q.invoiceId, record: record(counter) });
+    describe('pending invoices (marked before sending; unconfirmed after 30 s)', () => {
+      /** Relays `authEntry` (default: a fresh one) for the quote and expects `status` (and `body`). */
+      async function relayFor(
+        q: { invoiceId: string; payTo: string; amount: string },
+        counter: number,
+        status: number,
+        body?: object,
+        authEntry?: string,
+      ) {
+        const req = http.post('/v1/relay').send({ authEntry: authEntry ?? (await entryFor(q)), invoiceId: q.invoiceId, record: record(counter) });
         return body === undefined ? req.expect(status) : req.expect(status, body);
       }
 
-      /** A quote whose first relay timed out: 502 with the hash, invoice pending. */
+      /** A quote whose first relay timed out: 502 with the hash, invoice pending with entry and record. */
       async function pendingQuote(counter: number) {
         const q = await quote();
+        const authEntry = await entryFor(q);
         fake.getTransaction.mockResolvedValue({ status: 'NOT_FOUND' });
-        const res = await relayFor(q, counter, 502);
+        const res = await relayFor(q, counter, 502, undefined, authEntry);
         expect(res.body).toEqual({ error: 'network', txHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
         const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } });
-        expect(inv).toMatchObject({ status: 'pending', txHash: res.body.txHash });
+        expect(inv).toMatchObject({ status: 'pending', txHash: res.body.txHash, entryHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+        expect(inv.pendingRecord).toMatchObject({ counter, ttnDeviceId: TTN });
         expect(inv.txExpiresAt!.getTime()).toBeGreaterThan(Date.now());
         vi.clearAllMocks();
-        return { q, txHash: res.body.txHash as string };
+        return { q, txHash: res.body.txHash as string, authEntry };
       }
 
-      it('a timeout stores the hash with status pending; while it may still land: 409 invoice_pending, nothing sent', async () => {
+      it('a timeout leaves it pending; while the tx may still land: 409 invoice_pending, nothing sent', async () => {
         const { q, txHash } = await pendingQuote(30);
         fake.getTransaction.mockResolvedValue({ status: 'NOT_FOUND' });
         const res = await relayFor(q, 30, 409);
@@ -241,19 +254,22 @@ describe('data hub: quote, relay, records (e2e)', () => {
         expect(fake.sendTransaction).not.toHaveBeenCalled();
       });
 
-      it('the stored transaction landed: paid with that hash and the record, 200, nothing sent', async () => {
-        const { q, txHash } = await pendingQuote(31);
+      it('the stored tx landed: paid with the stored record; 200 only for the same entry, else 409 invoice_paid', async () => {
+        const { q, txHash, authEntry } = await pendingQuote(31);
         fake.getTransaction.mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 7 });
-        const res = await relayFor(q, 31, 200);
-        expect(res.body).toEqual({ ok: true, txHash, ledger: LATEST + 7, result: 0 });
-        expect(fake.sendTransaction).not.toHaveBeenCalled();
+        // A different entry with a forged record: the invoice settles with the stored record, no 200.
+        await relayFor(q, 999, 409, { error: 'invoice_paid' });
         const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId }, include: { record: true } });
-        expect(inv).toMatchObject({ status: 'paid', txHash });
+        expect(inv).toMatchObject({ status: 'paid', txHash, pendingRecord: null });
         expect(inv.record).toMatchObject({ counter: 31, txHash });
-        await relayFor(q, 31, 409, { error: 'invoice_paid' });
+        // The gateway's retry with the same entry gets the stored hash.
+        const res = await relayFor(q, 31, 200, undefined, authEntry);
+        expect(res.body).toEqual({ ok: true, txHash, ledger: LATEST + 7, result: 0 });
+        expect(fake.simulateTransaction).not.toHaveBeenCalled();
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
       });
 
-      it('the stored transaction failed: back to open and paid with a new transaction', async () => {
+      it('the stored tx failed: back to open and paid with a new transaction', async () => {
         const { q, txHash } = await pendingQuote(32);
         fake.getTransaction.mockResolvedValueOnce({ status: 'FAILED', ledger: LATEST + 3 }).mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 9 });
         const res = await relayFor(q, 32, 200);
@@ -284,7 +300,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
         await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'expired', txHash: null });
       });
 
-      it('RPC down while checking the stored transaction: 502 with that hash, still pending', async () => {
+      it('RPC down while checking the stored tx: 502 with that hash, still pending', async () => {
         const { q, txHash } = await pendingQuote(35);
         fake.getTransaction.mockRejectedValue(new Error('ECONNRESET'));
         await relayFor(q, 35, 502, { error: 'network', txHash });
@@ -298,19 +314,114 @@ describe('data hub: quote, relay, records (e2e)', () => {
         const res = await relayFor(q, 36, 502);
         await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'pending', txHash: res.body.txHash });
       });
+
+      it('a send the RPC refuses (ERROR) reopens the invoice: 422, open, no hash', async () => {
+        const q = await quote();
+        fake.sendTransaction.mockResolvedValueOnce({ status: 'ERROR', hash: 'x', errorResult: { toJSON: () => ({ result: 'tx_insufficient_fee' }) } } as never);
+        const res = await relayFor(q, 37, 422);
+        expect(res.body).toMatchObject({ ok: false, result: 6 });
+        await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({
+          status: 'open',
+          txHash: null,
+          entryHash: null,
+          pendingRecord: null,
+        });
+      });
+
+      it('settlement failure after a confirmed payment: 500 with the hash, invoice still pending, the sweep settles it', async () => {
+        const q = await quote();
+        const spy = vi.spyOn(prisma, '$transaction').mockRejectedValueOnce(new Error('db down'));
+        const res = await relayFor(q, 38, 500);
+        spy.mockRestore();
+        expect(res.body).toEqual({ error: 'not_recorded', txHash: expect.stringMatching(/^[0-9a-f]{64}$/) });
+        await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'pending', txHash: res.body.txHash });
+
+        fake.getTransaction.mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 11 });
+        const swept = await app.get(DatahubService).sweepPending();
+        expect(swept.paid).toBeGreaterThanOrEqual(1);
+        const inv = await prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId }, include: { record: true } });
+        expect(inv).toMatchObject({ status: 'paid', txHash: res.body.txHash });
+        expect(inv.record).toMatchObject({ counter: 38 });
+      });
+
+      it('the sweep resolves pending invoices without a retry: landed, failed, still unknown', async () => {
+        const landed = await pendingQuote(40);
+        const failed = await pendingQuote(41);
+        const waiting = await pendingQuote(42);
+        const status: Record<string, unknown> = {
+          [landed.txHash]: { status: 'SUCCESS', ledger: LATEST + 20 },
+          [failed.txHash]: { status: 'FAILED', ledger: LATEST + 20 },
+          [waiting.txHash]: { status: 'NOT_FOUND' },
+        };
+        fake.getTransaction.mockImplementation((async (hash: string) => status[hash] ?? { status: 'NOT_FOUND' }) as never);
+        await app.get(DatahubService).sweepPending();
+        const get = (id: string) => prisma.invoice.findUniqueOrThrow({ where: { id }, include: { record: true } });
+        expect(await get(landed.q.invoiceId)).toMatchObject({ status: 'paid', record: { counter: 40 } });
+        expect(await get(failed.q.invoiceId)).toMatchObject({ status: 'open', txHash: null, record: null });
+        expect(await get(waiting.q.invoiceId)).toMatchObject({ status: 'pending', txHash: waiting.txHash });
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+      });
     });
 
-    it('rate-limits quote and relay per IP', async () => {
-      Object.assign(app.get(DatahubRateLimits), { quote: new RateLimiter(1, 60_000), relay: new RateLimiter(0, 60_000) });
+    it('precheck: a failing simulation never enters the queue; a full queue answers 503 busy', async () => {
+      const settings = app.get(RelayerSettings);
+      const q = await quote();
+      settings.maxQueue = 0;
       try {
-        await quote();
+        fake.simulateTransaction.mockImplementation(async (tx) =>
+          calledFunction(tx as never) === 'preflight' ? simError('HostError: Error(Contract, #6)') : simError('HostError: Error(Auth, InvalidAction)'),
+        );
+        // Rejected outside the queue, so the full queue does not matter.
+        const rej = await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(50) }).expect(422);
+        expect(rej.body).toEqual({ ok: false, result: 2, reason: 'OverDailyLimit' });
+        fake.simulateTransaction.mockImplementation(async () => simSuccess());
+        const busy = await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(50) }).expect(503);
+        expect(busy.body).toEqual({ error: 'busy' });
+        expect(fake.sendTransaction).not.toHaveBeenCalled();
+      } finally {
+        settings.maxQueue = 20;
+      }
+      await expect(prisma.invoice.findUniqueOrThrow({ where: { id: q.invoiceId } })).resolves.toMatchObject({ status: 'open' });
+    });
+
+    it('checks the entry statically before asking the chain', async () => {
+      await http.post('/v1/relay').send({ authEntry: 'garbage' }).expect(400);
+      const q = await quote();
+      await http.post('/v1/relay').send({ authEntry: await entryFor(q, { fn: 'burn' }) }).expect(400);
+      expect(fake.getLatestLedger).not.toHaveBeenCalled();
+      expect(fake.simulateTransaction).not.toHaveBeenCalled();
+    });
+
+    it('rate-limits quote, relay and GET per IP, and relay per wallet', async () => {
+      const limits = app.get(DatahubRateLimits);
+      try {
+        Object.assign(limits, { quote: new RateLimiter(1, 60_000), relay: new RateLimiter(0, 60_000), data: new RateLimiter(0, 60_000) });
+        const q = await quote();
         const res = await http.post('/v1/data/quote').send({ wallet: WALLET, kind: 'telemetry', bytes: 12 }).expect(429);
         expect(res.body).toEqual({ error: 'rate_limited' });
         await http.post('/v1/relay').send({ authEntry: 'x' }).expect(429);
+        await http.get('/v1/data').query({ wallet: WALLET }).expect(429);
+
+        resetLimits(app);
+        Object.assign(limits, { relayWallet: new RateLimiter(1, 3_600_000) });
+        const entry = () => entryFor(q, { to: Keypair.random().publicKey() });
+        await http.post('/v1/relay').send({ authEntry: await entry() }).expect(200);
+        await http.post('/v1/relay').send({ authEntry: await entry() }).expect(429, { error: 'rate_limited' });
       } finally {
-        Object.assign(app.get(DatahubRateLimits), { quote: new RateLimiter(10_000, 60_000), relay: new RateLimiter(10_000, 60_000) });
+        resetLimits(app);
       }
     });
+  });
+
+  it('keeps at most MAX_OPEN_INVOICES open invoices per wallet (oldest expire)', async () => {
+    const wallet = randomContractId();
+    await prisma.device.create({ data: { walletId: wallet, ttnDeviceId: 'cap-test', publicKey: '04' + 'cd'.repeat(64), name: 'cap' } });
+    const ids: string[] = [];
+    for (let i = 0; i < MAX_OPEN_INVOICES + 3; i++) ids.push((await quote(wallet)).invoiceId);
+    expect(await prisma.invoice.count({ where: { walletId: wallet, status: 'open' } })).toBe(MAX_OPEN_INVOICES);
+    const oldest = await prisma.invoice.findMany({ where: { id: { in: ids.slice(0, 3) } } });
+    expect(oldest.map((i) => i.status)).toEqual(['expired', 'expired', 'expired']);
+    await expect(prisma.invoice.findUniqueOrThrow({ where: { id: ids.at(-1)! } })).resolves.toMatchObject({ status: 'open' });
   });
 
   it('answers 503 relay_disabled without RELAYER_SECRET (quotes still work)', async () => {

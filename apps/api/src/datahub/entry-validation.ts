@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Address, xdr } from '@stellar/stellar-sdk';
 
 /** Largest allowed `signatureExpirationLedger - latestLedger` (gateway-api.md: ≤ current ledger + 120). */
@@ -22,6 +23,8 @@ export interface ValidEntry {
   expirationLedger: number;
   /** The root invocation as a host function, to submit as is. */
   hostFunction: xdr.HostFunction;
+  /** SHA-256 (hex) of the entry's canonical XDR: identifies this exact signed payment. */
+  entryHash: string;
 }
 
 export interface EntryRules {
@@ -63,6 +66,22 @@ function i128Arg(v: xdr.ScVal, what: string): bigint {
  * checked by the chain (`__check_auth`), not here.
  */
 export function validateAuthEntry(base64: string, rules: EntryRules): ValidEntry {
+  const v = parseAuthEntry(base64, rules);
+  checkExpiration(v, rules.latestLedger);
+  return v;
+}
+
+/** The expiration rule: latest ledger ≤ signature expiration ≤ latest ledger + 120. */
+export function checkExpiration(v: Pick<ValidEntry, 'expirationLedger'>, latestLedger: number): void {
+  const exp = v.expirationLedger;
+  if (exp < latestLedger) fail(`signature expired at ledger ${exp} (latest ${latestLedger})`);
+  if (exp > latestLedger + MAX_EXPIRY_LEDGERS) {
+    fail(`signature expiration ${exp} is more than ${MAX_EXPIRY_LEDGERS} ledgers after ${latestLedger}`);
+  }
+}
+
+/** Every check of `validateAuthEntry` that needs no chain data (all but the expiration rule). */
+export function parseAuthEntry(base64: string, rules: Pick<EntryRules, 'token'>): ValidEntry {
   if (base64.length > MAX_ENTRY_BASE64) fail('entry too large');
   let entry: xdr.SorobanAuthorizationEntry;
   try {
@@ -83,10 +102,6 @@ export function validateAuthEntry(base64: string, rules: EntryRules): ValidEntry
   }
 
   const exp = creds.signatureExpirationLedger;
-  if (exp < rules.latestLedger) fail(`signature expired at ledger ${exp} (latest ${rules.latestLedger})`);
-  if (exp > rules.latestLedger + MAX_EXPIRY_LEDGERS) {
-    fail(`signature expiration ${exp} is more than ${MAX_EXPIRY_LEDGERS} ledgers after ${rules.latestLedger}`);
-  }
 
   const root = entry.rootInvocation;
   if (root.subInvocations.length > 0) fail('sub-invocations are not allowed');
@@ -119,5 +134,6 @@ export function validateAuthEntry(base64: string, rules: EntryRules): ValidEntry
     amount,
     expirationLedger: exp,
     hostFunction: xdr.HostFunction.hostFunctionTypeInvokeContract(call),
+    entryHash: createHash('sha256').update(entry.toXDR()).digest('hex'),
   };
 }

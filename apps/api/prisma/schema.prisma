@@ -443,13 +443,18 @@ model Invoice {
   /// The paying transaction (pending or paid).
   txHash      String?       @unique
   /// Upper time bound of the pending transaction: after it, an unknown transaction can no longer land.
-  txExpiresAt DateTime?
-  createdAt   DateTime      @default(now())
-  paidAt      DateTime?
+  txExpiresAt   DateTime?
+  /// SHA-256 (hex) of the auth entry XDR of the sent transaction; a retry must resend this entry.
+  entryHash     String?
+  /// The record sent with the pending transaction; stored as the DataRecord when it lands.
+  pendingRecord Json?
+  createdAt     DateTime      @default(now())
+  paidAt        DateTime?
 
   record DataRecord?
 
   @@index([walletId, createdAt])
+  @@index([status])
 }
 
 /// A sensor record whose storage the device paid for (one per paid invoice).

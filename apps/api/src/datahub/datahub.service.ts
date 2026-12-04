@@ -1,13 +1,17 @@
-import { HttpException, HttpStatus, Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, HttpStatus, Inject, Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service.js';
 import { ENV, type Env } from '../config.js';
 import { DevicesService } from '../devices/devices.service.js';
-import type { Invoice } from '../generated/prisma/client.js';
+import { Prisma, type Invoice } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
-import { InvalidEntryError, validateAuthEntry, type ValidEntry } from './entry-validation.js';
-import { checkInvoiceForPayment, effectiveStatus, INVOICE_TTL_MS, resolvePending, SETTLEABLE } from './invoice-state.js';
-import { NetworkError, RelayerService, type PaymentOutcome } from './relayer.service.js';
+import { checkExpiration, InvalidEntryError, parseAuthEntry, type ValidEntry } from './entry-validation.js';
+import { checkInvoiceForPayment, INVOICE_TTL_MS, resolvePending, SETTLEABLE, type InvoiceCheck } from './invoice-state.js';
+import { DatahubRateLimits } from './rate-limits.js';
+import { NetworkError, RelayerService, RelayerSettings, type PaymentOutcome } from './relayer.service.js';
 import type { RelayReason } from './results.js';
+
+/** At most this many open invoices per wallet; creating one more expires the oldest. */
+export const MAX_OPEN_INVOICES = 20;
 
 export interface QuoteInput {
   wallet: string;
@@ -34,28 +38,65 @@ export type RelayResponse =
   | { status: 200; body: { ok: true; txHash: string; ledger: number; result: 0 } }
   | { status: 422; body: { ok: false; result: number; reason: RelayReason; txHash?: string } };
 
+interface Settlement {
+  wallet: string;
+  to: string;
+  amount: bigint;
+  txHash: string;
+  invoice: Invoice | null;
+  record: RecordInput | null | undefined;
+}
+
 function httpError(status: HttpStatus, error: string, extra: Record<string, unknown> = {}): HttpException {
   return new HttpException({ error, ...extra }, status);
 }
 
 const round2 = (x: number | null) => (x === null ? null : Math.round(x * 100) / 100);
 
-/** Data hub: quotes, relayed device payments, paid records (docs/protocol/gateway-api.md). */
+function toResponse(o: PaymentOutcome): RelayResponse {
+  if (o.ok) return { status: 200, body: { ok: true, txHash: o.txHash, ledger: o.ledger, result: 0 } };
+  return { status: 422, body: { ok: false, result: o.result, reason: o.reason, ...(o.txHash ? { txHash: o.txHash } : {}) } };
+}
+
+/**
+ * Data hub: quotes, relayed device payments, paid records (docs/protocol/gateway-api.md).
+ *
+ * Relay order: static entry checks, device, per-wallet limit, invoice (resolving a pending one),
+ * expiration against the latest ledger, enforcing simulation (`precheck`, outside the queue),
+ * then the exclusive section: re-check the invoice, mark it pending with the signed transaction's
+ * hash, send, wait, settle.
+ */
 @Injectable()
-export class DatahubService {
+export class DatahubService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(DatahubService.name);
+  private sweepTimer: NodeJS.Timeout | null = null;
+  private sweeping = false;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly devices: DevicesService,
     private readonly relayer: RelayerService,
     private readonly audit: AuditService,
+    private readonly limits: DatahubRateLimits,
+    private readonly settings: RelayerSettings,
     @Inject(ENV) private readonly env: Env,
   ) {}
+
+  onModuleInit() {
+    if (this.settings.sweepIntervalMs > 0 && this.relayer.enabled) {
+      this.sweepTimer = setInterval(() => void this.sweepPending(), this.settings.sweepIntervalMs);
+      this.sweepTimer.unref();
+    }
+  }
+
+  onModuleDestroy() {
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+  }
 
   async quote(q: QuoteInput) {
     const payTo = this.requirePayTo();
     if (!(await this.devices.findByWallet(q.wallet))) throw httpError(HttpStatus.NOT_FOUND, 'unknown_wallet');
+    await this.capOpenInvoices(q.wallet);
     const inv = await this.prisma.invoice.create({
       data: {
         walletId: q.wallet,
@@ -73,49 +114,28 @@ export class DatahubService {
     this.requirePayTo();
     if (!this.relayer.enabled) throw httpError(HttpStatus.SERVICE_UNAVAILABLE, 'relay_disabled');
 
-    const latestLedger = await this.network(() => this.relayer.latestLedger());
-    let p: ValidEntry;
-    try {
-      p = validateAuthEntry(input.authEntry, { token: this.env.USDC_CONTRACT_ID, latestLedger });
-    } catch (e) {
-      if (e instanceof InvalidEntryError) throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: e.detail });
-      throw e;
-    }
+    const p = this.parse(() => parseAuthEntry(input.authEntry, { token: this.env.USDC_CONTRACT_ID }));
     const device = await this.devices.findByWallet(p.wallet);
     if (!device) throw httpError(HttpStatus.NOT_FOUND, 'unknown_wallet');
     if (input.record && input.record.ttnDeviceId !== device.ttnDeviceId) {
       throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: 'record.ttnDeviceId is not this wallet’s device' });
     }
-    // Early answer before queueing; checked again inside the queue, where pending invoices are resolved.
-    if (input.invoiceId) await this.payableInvoice(input.invoiceId, p, true);
+    if (!this.limits.relayWallet.consume(`wallet:${p.wallet}`)) throw httpError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited');
 
-    const outcome = await this.network(() =>
-      this.relayer.exclusive(async (): Promise<PaymentOutcome> => {
-        let invoice: Invoice | null = null;
-        if (input.invoiceId) {
-          invoice = await this.payableInvoice(input.invoiceId, p, true);
-          if (invoice.status === 'pending') {
-            const done = await this.resolvePendingInvoice(invoice, p, input.record);
-            if (done) return done;
-            invoice = await this.payableInvoice(input.invoiceId, p, false);
-          }
-        }
-        try {
-          const res = await this.relayer.pay(p);
-          if (res.ok) await this.settle(p, res.txHash, invoice, input.record);
-          return res;
-        } catch (e) {
-          // Sent but unconfirmed: never send a second transaction while this one may still land.
-          if (invoice && e instanceof NetworkError && e.txHash) await this.markPending(invoice.id, e.txHash, e.txExpiresAt);
-          throw e;
-        }
-      }),
-    );
-    if (outcome.ok) return { status: 200, body: { ok: true, txHash: outcome.txHash, ledger: outcome.ledger, result: 0 } };
-    return {
-      status: 422,
-      body: { ok: false, result: outcome.result, reason: outcome.reason, ...(outcome.txHash ? { txHash: outcome.txHash } : {}) },
-    };
+    if (input.invoiceId) {
+      const early = await this.network(() => this.invoiceGate(input.invoiceId!, p));
+      if (early) return early;
+    }
+
+    const latestLedger = await this.network(() => this.relayer.latestLedger());
+    this.parse(() => checkExpiration(p, latestLedger));
+
+    // Failing entries (bad signature, limits, balance) end here, without entering the queue.
+    const rejected = await this.network(() => this.relayer.precheck(p));
+    if (rejected) return toResponse(rejected);
+
+    if (this.relayer.busy) throw httpError(HttpStatus.SERVICE_UNAVAILABLE, 'busy');
+    return toResponse(await this.network(() => this.relayer.exclusive(() => this.payExclusive(p, input))));
   }
 
   async records(wallet: string, limit: number) {
@@ -145,81 +165,204 @@ export class DatahubService {
     };
   }
 
+  /**
+   * Resolves pending invoices without waiting for a retry (periodic; also callable directly):
+   * landed → paid with the stored record, failed or dead → open, else left pending.
+   */
+  async sweepPending(): Promise<{ paid: number; reopened: number; waiting: number; errors: number }> {
+    const counts = { paid: 0, reopened: 0, waiting: 0, errors: 0 };
+    if (this.sweeping) return counts;
+    this.sweeping = true;
+    try {
+      const pending = await this.prisma.invoice.findMany({ where: { status: 'pending' }, orderBy: { createdAt: 'asc' }, take: 50 });
+      for (const inv of pending) {
+        try {
+          const d = await this.resolvePendingInvoice(inv);
+          if (d === 'paid') counts.paid++;
+          else if (d === 'reopen') counts.reopened++;
+          else counts.waiting++;
+        } catch (e) {
+          counts.errors++;
+          this.log.warn(`sweep of invoice ${inv.id} failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    } finally {
+      this.sweeping = false;
+    }
+    return counts;
+  }
+
   private requirePayTo(): string {
     if (!this.env.DATAHUB_ACCOUNT) throw httpError(HttpStatus.SERVICE_UNAVAILABLE, 'datahub_disabled');
     return this.env.DATAHUB_ACCOUNT;
   }
 
-  /**
-   * The invoice if this payment may pay it now (or, with `allowPending`, once its pending
-   * transaction is resolved); otherwise the HTTP error. Marks expired invoices.
-   */
-  private async payableInvoice(id: string, p: ValidEntry, allowPending: boolean): Promise<Invoice> {
+  private parse<T>(fn: () => T): T {
+    try {
+      return fn();
+    } catch (e) {
+      if (e instanceof InvalidEntryError) throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: e.detail });
+      throw e;
+    }
+  }
+
+  /** Expires time-expired open invoices and keeps at most MAX_OPEN_INVOICES - 1 open (oldest go). */
+  private async capOpenInvoices(walletId: string) {
+    await this.prisma.invoice.updateMany({ where: { walletId, status: 'open', expiresAt: { lte: new Date() } }, data: { status: 'expired' } });
+    const surplus = await this.prisma.invoice.findMany({
+      where: { walletId, status: 'open' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      skip: MAX_OPEN_INVOICES - 1,
+      select: { id: true },
+    });
+    if (surplus.length > 0) {
+      await this.prisma.invoice.updateMany({ where: { id: { in: surplus.map((s) => s.id) }, status: 'open' }, data: { status: 'expired' } });
+    }
+  }
+
+  private check(inv: Invoice, p: ValidEntry, now: Date): InvoiceCheck {
+    return checkInvoiceForPayment(inv, { wallet: p.wallet, to: p.to, amount: p.amount, token: this.env.USDC_CONTRACT_ID }, now);
+  }
+
+  private async load(id: string): Promise<Invoice> {
     const inv = await this.prisma.invoice.findUnique({ where: { id } });
     if (!inv) throw httpError(HttpStatus.NOT_FOUND, 'unknown_invoice');
-    const now = new Date();
-    if (inv.status === 'open' && effectiveStatus(inv, now) === 'expired') {
-      await this.prisma.invoice.updateMany({ where: { id, status: 'open' }, data: { status: 'expired' } });
-    }
-    const check = checkInvoiceForPayment(inv, { wallet: p.wallet, to: p.to, amount: p.amount, token: this.env.USDC_CONTRACT_ID }, now);
-    if (check.ok) return inv;
-    if (check.error === 'invoice_pending' && allowPending) return inv;
+    return inv;
+  }
+
+  /** HTTP error for a failed invoice check; marks lazily expired invoices. */
+  private async refuse(inv: Invoice, check: Exclude<InvoiceCheck, { ok: true }>): Promise<never> {
     if (check.error === 'invalid_entry') throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: check.detail });
+    if (check.error === 'invoice_expired' && inv.status === 'open') {
+      await this.prisma.invoice.updateMany({ where: { id: inv.id, status: 'open' }, data: { status: 'expired' } });
+    }
+    if (check.error === 'invoice_pending') throw httpError(HttpStatus.CONFLICT, 'invoice_pending', { txHash: inv.txHash });
     throw httpError(HttpStatus.CONFLICT, check.error);
   }
 
   /**
-   * A pending invoice's stored transaction decides (invoice-state.ts `resolvePending`): landed →
-   * paid, answered with that hash; failed or dead → open again (null: the caller pays normally);
-   * may still land → 409 `invoice_pending`.
+   * Invoice checks before any simulation. Returns a response to answer now, or null to go on.
+   * - pending: its stored transaction is resolved first (paid / reopened / still `invoice_pending`);
+   * - paid by this exact entry (a retry after 502): 200 with the stored hash; else `invoice_paid`.
    */
-  private async resolvePendingInvoice(inv: Invoice, p: ValidEntry, record: RecordInput | undefined): Promise<PaymentOutcome | null> {
+  private async invoiceGate(id: string, p: ValidEntry): Promise<RelayResponse | null> {
+    let inv = await this.load(id);
+    for (let round = 0; ; round++) {
+      const check = this.check(inv, p, new Date());
+      if (check.ok) return null;
+      if (check.error === 'invoice_paid' && inv.txHash && inv.entryHash === p.entryHash) {
+        const tx = await this.relayer.transactionStatus(inv.txHash);
+        if (tx.status === 'SUCCESS') return { status: 200, body: { ok: true, txHash: inv.txHash, ledger: tx.ledger, result: 0 } };
+      }
+      if (check.error !== 'invoice_pending' || round > 0) return this.refuse(inv, check);
+      if ((await this.resolvePendingInvoice(inv)) === 'wait') return this.refuse(inv, check);
+      inv = await this.load(id);
+    }
+  }
+
+  private async payExclusive(p: ValidEntry, input: RelayInput): Promise<PaymentOutcome> {
+    let invoice: Invoice | null = null;
+    if (input.invoiceId) {
+      invoice = await this.load(input.invoiceId);
+      const check = this.check(invoice, p, new Date());
+      if (!check.ok) await this.refuse(invoice, check);
+    }
+    let marked: string | null = null;
+    const inv = invoice;
+    const hooks = inv
+      ? {
+          // Pending (with the hash) before sending: a confirmed payment can never leave it open.
+          beforeSend: async (txHash: string, txExpiresAt: Date) => {
+            await this.markPending(inv.id, txHash, txExpiresAt, p.entryHash, input.record);
+            marked = txHash;
+          },
+        }
+      : undefined;
+
+    let res: PaymentOutcome;
+    try {
+      res = await this.relayer.pay(p, hooks);
+    } catch (e) {
+      // Sent with unknown outcome (NetworkError with hash): stays pending. Otherwise it was not sent.
+      if (inv && marked && !(e instanceof NetworkError && e.txHash)) await this.reopen(inv.id, marked);
+      throw e;
+    }
+    if (res.ok) {
+      const recorded = await this.settle({ wallet: p.wallet, to: p.to, amount: p.amount, txHash: res.txHash, invoice: inv, record: input.record });
+      if (!recorded) throw httpError(HttpStatus.INTERNAL_SERVER_ERROR, 'not_recorded', { txHash: res.txHash });
+    } else if (inv && marked) {
+      await this.reopen(inv.id, marked);
+    }
+    return res;
+  }
+
+  private async markPending(id: string, txHash: string, txExpiresAt: Date, entryHash: string, record: RecordInput | undefined) {
+    const { count } = await this.prisma.invoice.updateMany({
+      where: { id, status: { in: ['open', 'expired', 'pending'] } },
+      data: {
+        status: 'pending',
+        txHash,
+        txExpiresAt,
+        entryHash,
+        pendingRecord: record ? (record as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+      },
+    });
+    if (count !== 1) throw new Error(`invoice ${id} could not be marked pending`);
+  }
+
+  private async reopen(id: string, txHash: string) {
+    await this.prisma.invoice.updateMany({
+      where: { id, status: 'pending', txHash },
+      data: { status: 'open', txHash: null, txExpiresAt: null, entryHash: null, pendingRecord: Prisma.DbNull },
+    });
+  }
+
+  /**
+   * A pending invoice's stored transaction decides (invoice-state.ts `resolvePending`): landed →
+   * paid with the stored record; failed or dead → open again; else it stays pending (`wait`).
+   */
+  private async resolvePendingInvoice(inv: Invoice): Promise<'paid' | 'reopen' | 'wait'> {
     const txHash = inv.txHash;
     if (!txHash) throw new Error(`pending invoice ${inv.id} has no txHash`);
     const tx = await this.relayer.transactionStatus(txHash);
     const decision = resolvePending(tx, inv.txExpiresAt, new Date());
-    if (decision === 'paid' && tx.status === 'SUCCESS') {
-      await this.settle(p, txHash, inv, record);
-      return { ok: true, txHash, ledger: tx.ledger };
-    }
-    if (decision === 'reopen') {
+    if (decision === 'paid') {
+      const record = inv.pendingRecord as RecordInput | null;
+      const ok = await this.settle({ wallet: inv.walletId, to: inv.payTo, amount: inv.amount, txHash, invoice: inv, record });
+      if (!ok) throw httpError(HttpStatus.INTERNAL_SERVER_ERROR, 'not_recorded', { txHash });
+    } else if (decision === 'reopen') {
       this.log.log(`invoice ${inv.id}: pending ${txHash} ${tx.status === 'FAILED' ? 'failed' : 'expired unseen'}; reopened`);
-      await this.prisma.invoice.updateMany({ where: { id: inv.id, status: 'pending' }, data: { status: 'open', txHash: null, txExpiresAt: null } });
-      return null;
+      await this.reopen(inv.id, txHash);
     }
-    throw httpError(HttpStatus.CONFLICT, 'invoice_pending', { txHash });
+    return decision;
   }
 
-  private async markPending(invoiceId: string, txHash: string, txExpiresAt: Date | undefined) {
-    await this.prisma.invoice.updateMany({
-      where: { id: invoiceId, status: { in: ['open', 'expired'] } },
-      data: { status: 'pending', txHash, txExpiresAt: txExpiresAt ?? new Date(Date.now() + INVOICE_TTL_MS) },
-    });
-  }
-
-  /** After a confirmed payment: invoice → paid and the record (if not stored yet), in one DB transaction. */
-  private async settle(p: ValidEntry, txHash: string, invoice: Invoice | null, record: RecordInput | undefined) {
+  /**
+   * After a confirmed payment: invoice → paid and the record (if not stored yet), in one DB
+   * transaction. Returns false (and logs) if that failed: the money moved, so the caller must not
+   * answer as if all was well; a pending invoice is settled later by the sweep.
+   */
+  private async settle(s: Settlement): Promise<boolean> {
     try {
       await this.prisma.$transaction(async (db) => {
-        if (invoice) {
+        if (s.invoice) {
           const { count } = await db.invoice.updateMany({
-            // `pending/expired → paid` too: the payment started while the invoice was open (invoice-state.ts).
-            where: { id: invoice.id, status: { in: SETTLEABLE } },
-            data: { status: 'paid', txHash, paidAt: new Date() },
+            where: { id: s.invoice.id, status: { in: SETTLEABLE } },
+            data: { status: 'paid', txHash: s.txHash, paidAt: new Date(), pendingRecord: Prisma.DbNull },
           });
-          if (count !== 1) throw new Error(`invoice ${invoice.id} was not payable at settlement`);
-          if (record && !(await db.dataRecord.findUnique({ where: { invoiceId: invoice.id } }))) {
+          if (count !== 1) throw new Error(`invoice ${s.invoice.id} was not payable at settlement`);
+          if (s.record && !(await db.dataRecord.findUnique({ where: { invoiceId: s.invoice.id } }))) {
             await db.dataRecord.create({
               data: {
-                walletId: p.wallet,
-                ttnDeviceId: record.ttnDeviceId,
-                counter: record.counter,
-                lat: record.lat ?? null,
-                lon: record.lon ?? null,
-                fix: record.fix,
-                receivedAt: new Date(record.receivedAt),
-                invoiceId: invoice.id,
-                txHash,
+                walletId: s.wallet,
+                ttnDeviceId: s.record.ttnDeviceId,
+                counter: s.record.counter,
+                lat: s.record.lat ?? null,
+                lon: s.record.lon ?? null,
+                fix: s.record.fix,
+                receivedAt: new Date(s.record.receivedAt),
+                invoiceId: s.invoice.id,
+                txHash: s.txHash,
               },
             });
           }
@@ -229,15 +372,16 @@ export class DatahubService {
             actorKind: 'system',
             action: 'datahub.relay_paid',
             entityType: 'device_wallet',
-            entityId: p.wallet,
-            data: { txHash, to: p.to, amount: p.amount.toString(), invoiceId: invoice?.id ?? null },
+            entityId: s.wallet,
+            data: { txHash: s.txHash, to: s.to, amount: s.amount.toString(), invoiceId: s.invoice?.id ?? null },
           },
           db,
         );
       });
+      return true;
     } catch (e) {
-      // The money moved on-chain; never answer as if it had not.
-      this.log.error(`payment ${txHash} confirmed but not recorded: ${e instanceof Error ? e.message : String(e)}`);
+      this.log.error(`payment ${s.txHash} confirmed but not recorded: ${e instanceof Error ? e.message : String(e)}`);
+      return false;
     }
   }
 
