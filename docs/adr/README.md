@@ -3,6 +3,9 @@
 Format: Context → Decision → Consequences. Status is one of `Proposed`, `Accepted`, `Superseded`.
 Only the owner moves an ADR to `Accepted`.
 
+ADRs 0002–0005 were written for the escrow marketplace, which is paused and whose code was removed
+(D-021); they are kept as history.
+
 | ADR | Title | Status |
 |---|---|---|
 | [0001](0001-modular-monolith.md) | Modular monolith instead of microservices | Accepted (D-007) |
