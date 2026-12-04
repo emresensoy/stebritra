@@ -1,0 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+  - e2e
+
+# Packages allowed to run install scripts (everything else is blocked by default).
+allowBuilds:
+  "@prisma/engines": true
+  prisma: true
+  sharp: false
+  unrs-resolver: false

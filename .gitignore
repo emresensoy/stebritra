@@ -1,0 +1,29 @@
+# Separate projects / throwaway work that live next to the repo on the dev server
+/device-agent/
+/poc/
+/site/
+/claude.sh
+/backups/
+
+node_modules/
+dist/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+.turbo/
+
+# Secrets never enter the repo (they live in /root/secrets/stebritra/)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local data
+/data/
+/uploads/
+playwright-report/
+test-results/
+apps/api/src/generated/
+/.tools/

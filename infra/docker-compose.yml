@@ -1,0 +1,21 @@
+# Docker Compose project "stebritra" (architecture §12, D-011).
+# All ports bind to 127.0.0.1. Secrets come from /root/secrets/stebritra/ (never from the repo).
+name: stebritra
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    env_file: /root/secrets/stebritra/db.env
+    ports:
+      - "127.0.0.1:5442:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
