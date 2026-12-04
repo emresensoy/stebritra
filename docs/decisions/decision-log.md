@@ -47,3 +47,9 @@ never holds the device wallet's owner key.
   paid ones.
 - Rejected: custodial owner key on the server (simpler demo, but the server could drain wallets).
 - 2026-12-04: custodial per-user wallet and KEK removed (owner decision).
+- 2026-12-04: payments the gateway refuses at preflight (nothing signed) are shown too. The gateway
+  signs `"stebritra/declined/v1:" + invoiceId + ":" + counter` with the device key (domain-separated
+  from Soroban auth payloads); the service verifies it, re-runs preflight itself and stores only
+  wallet policy refusals, at most 20 per wallet per hour (owner request; `gateway-api.md` §4).
+- 2026-12-04: Stellar testnet RPC relay at `app.stebritra.com/rpc/testnet` for gateways whose
+  network reaches Cloudflare slowly (owner decision; `docs/ops/app-host.md`).
