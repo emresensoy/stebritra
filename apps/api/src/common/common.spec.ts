@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseCookies } from './cookies.js';
 import { randomToken, safeEqual, sha256Hex } from './crypto.js';
 import { CSRF_HEADER, passesCsrf } from './csrf.guard.js';
-import { RateLimiter } from './rate-limiter.js';
+import { ipKey, RateLimiter } from './rate-limiter.js';
 import { redactRequest, redactUrl } from './redact.js';
 
 describe('token helpers', () => {
@@ -75,6 +75,35 @@ describe('RateLimiter', () => {
     expect(rl.consume('b')).toBe(true);
     now = 1001;
     expect(rl.consume('a')).toBe(true);
+  });
+});
+
+describe('RateLimiter limits', () => {
+  it('caps the number of keys, evicting the least recently used', () => {
+    const rl = new RateLimiter(1, 60_000, () => 0, 3);
+    for (const k of ['a', 'b', 'c']) rl.consume(k);
+    expect(rl.consume('a')).toBe(false); // 'a' becomes most recent
+    rl.consume('d'); // evicts 'b'
+    expect(rl.size).toBe(3);
+    expect(rl.consume('b')).toBe(true); // forgotten, so allowed again
+    expect(rl.consume('a')).toBe(false); // still tracked
+  });
+});
+
+describe('ipKey', () => {
+  it('keeps IPv4 and unwraps IPv4-mapped IPv6', () => {
+    expect(ipKey('203.0.113.7')).toBe('ip:203.0.113.7');
+    expect(ipKey('::ffff:203.0.113.7')).toBe('ip:203.0.113.7');
+    expect(ipKey(undefined)).toBe('ip:unknown');
+  });
+  it('groups IPv6 by /64', () => {
+    const k = ipKey('2001:db8:1:2:aaaa:bbbb:cccc:dddd');
+    expect(k).toBe('ip6:2001:0db8:0001:0002::/64');
+    expect(ipKey('2001:db8:1:2::1')).toBe(k);
+    expect(ipKey('2001:DB8:1:2:ffff::')).toBe(k);
+    expect(ipKey('2001:db8:1:3::1')).not.toBe(k);
+    expect(ipKey('::1')).toBe('ip6:0000:0000:0000:0000::/64');
+    expect(ipKey('fe80::1%eth0')).toBe('ip6:fe80:0000:0000:0000::/64');
   });
 });
 

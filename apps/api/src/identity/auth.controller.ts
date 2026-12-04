@@ -18,6 +18,7 @@ import { z } from 'zod';
 import { ENV, type Env } from '../config.js';
 import { parseCookies } from '../common/cookies.js';
 import { randomToken, safeEqual } from '../common/crypto.js';
+import { ipKey } from '../common/rate-limiter.js';
 import type { User } from '../generated/prisma/client.js';
 import { AuthRateLimits, AuthService } from './auth.service.js';
 import { Authenticated, CurrentUser } from './auth.guard.js';
@@ -26,12 +27,12 @@ import { EmailSchema } from './email.js';
 import { GOOGLE_OIDC, GoogleOidcClient } from './google-oidc.js';
 import { MagicLinkService } from './magic-link.service.js';
 import { safeRedirectPath, SIGNIN_PATH } from './redirect.js';
-import { UsersService } from './users.service.js';
+import { GoogleLinkRefusedError, UsersService } from './users.service.js';
 
 const NextSchema = z.string().max(512).optional();
 const StartBody = z.object({ email: EmailSchema, next: NextSchema });
+const TokenBody = z.object({ token: z.string().max(128) });
 const VerifyBody = z.object({ token: z.string().max(128), next: NextSchema });
-const VerifyQuery = z.object({ token: z.string().max(128).optional(), next: NextSchema });
 const GoogleStartQuery = z.object({ next: NextSchema });
 const GoogleCallbackQuery = z.object({
   code: z.string().max(2048).optional(),
@@ -46,6 +47,17 @@ function tooMany(): HttpException {
   return new HttpException({ error: 'rate_limited' }, HttpStatus.TOO_MANY_REQUESTS);
 }
 
+/** Same answer for unknown, expired and already-used links. */
+function invalidLink(): HttpException {
+  return new HttpException({ error: 'invalid_or_expired' }, HttpStatus.BAD_REQUEST);
+}
+
+/**
+ * Sign-in API. All POSTs need the `X-Stebritra-Csrf: 1` header (global CsrfGuard).
+ * Email sign-in contract (see README): the emailed link opens the web page
+ * `/auth/verify?token=…`, which calls `POST /auth/email/peek` to show "Sign in as a***@domain?"
+ * and, on an explicit click, `POST /auth/email/verify`. There is no GET that consumes a token.
+ */
 @Controller('auth')
 export class AuthController {
   private readonly log = new Logger(AuthController.name);
@@ -66,48 +78,38 @@ export class AuthController {
   @Post('email/start')
   @HttpCode(202)
   async emailStart(@Body({ schema: StartBody }) body: z.infer<typeof StartBody>, @Req() req: Request) {
-    if (!this.limits.emailStart.consume(`ip:${req.ip}`)) throw tooMany();
+    if (!this.limits.emailStart.consume(ipKey(req.ip))) throw tooMany();
     await this.magicLinks.start(body.email, safeRedirectPath(body.next));
     return { ok: true };
   }
 
-  /**
-   * Link target for clients without JS. Prefer POST from the web page at `/auth/verify`: mail
-   * scanners that prefetch GET links would otherwise burn the token.
-   */
-  @Get('email/verify')
-  async emailVerifyGet(
-    @Query({ schema: VerifyQuery }) q: z.infer<typeof VerifyQuery>,
-    @Req() req: Request,
-    @Res() res: Response,
-  ) {
-    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
-    if (!this.limits.verify.consume(`ip:${req.ip}`)) throw tooMany();
-    const user = await this.verifyToken(q.token, req, res);
-    if (!user) return res.redirect(302, this.appUrl(`${SIGNIN_PATH}?error=link`));
-    return res.redirect(302, this.appUrl(safeRedirectPath(q.next)));
+  /** Masked email for a live link, without consuming it: 200 `{ email: 'a***@domain' }` or 400. */
+  @Post('email/peek')
+  @HttpCode(200)
+  async emailPeek(@Body({ schema: TokenBody }) body: z.infer<typeof TokenBody>, @Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    res.set('Cache-Control', 'no-store');
+    if (!this.limits.peek.consume(ipKey(req.ip))) throw tooMany();
+    const email = await this.magicLinks.peek(body.token);
+    if (!email) throw invalidLink();
+    return { email };
   }
 
+  /** Consumes the link (explicit click on the web page) and signs in: 200 `{ user, redirect }` or 400. */
   @Post('email/verify')
   @HttpCode(200)
-  async emailVerifyPost(
+  async emailVerify(
     @Body({ schema: VerifyBody }) body: z.infer<typeof VerifyBody>,
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ) {
     res.set('Cache-Control', 'no-store');
-    if (!this.limits.verify.consume(`ip:${req.ip}`)) throw tooMany();
-    const user = await this.verifyToken(body.token, req, res);
-    if (!user) throw new HttpException({ error: 'invalid_or_expired' }, HttpStatus.BAD_REQUEST);
-    return { user, redirect: safeRedirectPath(body.next) };
-  }
-
-  private async verifyToken(token: string | undefined, req: Request, res: Response) {
-    const email = await this.magicLinks.consume(token);
-    if (!email) return null;
+    if (!this.limits.verify.consume(ipKey(req.ip))) throw tooMany();
+    const email = await this.magicLinks.consume(body.token);
+    if (!email) throw invalidLink();
     const { user, created } = await this.users.findOrCreateByEmail(email, 'email');
-    if (user.disabledAt) return null;
-    return this.auth.completeSignIn(user, 'email', created, req, res);
+    if (user.disabledAt) throw invalidLink();
+    const publicUser = await this.auth.completeSignIn(user, 'email', created, req, res);
+    return { user: publicUser, redirect: safeRedirectPath(body.next) };
   }
 
   @Get('google/start')
@@ -117,7 +119,7 @@ export class AuthController {
     @Res() res: Response,
   ) {
     const google = this.requireGoogle();
-    if (!this.limits.googleStart.consume(`ip:${req.ip}`)) throw tooMany();
+    if (!this.limits.googleStart.consume(ipKey(req.ip))) throw tooMany();
     const state = { s: randomToken(), v: randomToken(), n: randomToken(), r: safeRedirectPath(q.next) };
     res.cookie(
       oauthCookieName(this.env.COOKIE_SECURE),
@@ -128,7 +130,10 @@ export class AuthController {
     return res.redirect(302, google.authorizationUrl({ state: state.s, codeVerifier: state.v, nonce: state.n }));
   }
 
-  /** Google redirects here. Any failure lands on the sign-in page with a generic error. */
+  /**
+   * Google redirects here. Failures land on the sign-in page: `?error=google_link` when an account
+   * with that email exists but Google is not authoritative for the email, `?error=google` otherwise.
+   */
   @Get('google/callback')
   async googleCallback(
     @Query({ schema: GoogleCallbackQuery }) q: z.infer<typeof GoogleCallbackQuery>,
@@ -136,13 +141,13 @@ export class AuthController {
     @Res() res: Response,
   ) {
     const google = this.requireGoogle();
-    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    res.set('Cache-Control', 'no-store');
     const cookieName = oauthCookieName(this.env.COOKIE_SECURE);
     const state = this.readOauthCookie(parseCookies(req.headers.cookie)[cookieName]);
     res.clearCookie(cookieName, clearCookieOptions(this.env.COOKIE_SECURE));
-    const fail = (reason: string) => {
+    const fail = (reason: string, code = 'google') => {
       this.log.warn(`google sign-in failed: ${reason}`);
-      return res.redirect(302, this.appUrl(`${SIGNIN_PATH}?error=google`));
+      return res.redirect(302, this.appUrl(`${SIGNIN_PATH}?error=${code}`));
     };
 
     if (q.error) return fail(`provider error ${q.error}`);
@@ -150,10 +155,11 @@ export class AuthController {
     if (!q.code) return fail('missing code');
     try {
       const identity = await google.signIn(q.code, state.v, state.n);
-      const { user, created } = await this.users.findOrCreateForGoogle(identity.sub, identity.email);
+      const { user, created } = await this.users.findOrCreateForGoogle(identity);
       if (user.disabledAt) return fail('account disabled');
       await this.auth.completeSignIn(user, 'google', created, req, res);
     } catch (err) {
+      if (err instanceof GoogleLinkRefusedError) return fail(err.message, 'google_link');
       return fail(err instanceof Error ? err.message : 'unknown');
     }
     return res.redirect(302, this.appUrl(state.r));
@@ -170,6 +176,14 @@ export class AuthController {
   @HttpCode(204)
   async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
     await this.auth.signOut(req, res);
+  }
+
+  /** Revokes all of the signed-in user's sessions (every device). 200 `{ revoked: n }`. */
+  @Post('logout-all')
+  @HttpCode(200)
+  @Authenticated()
+  async logoutAll(@CurrentUser() user: User, @Res({ passthrough: true }) res: Response) {
+    return { revoked: await this.auth.signOutEverywhere(user, res) };
   }
 
   private requireGoogle(): GoogleOidcClient {

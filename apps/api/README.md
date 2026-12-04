@@ -12,3 +12,80 @@ pnpm build && pnpm start:prod      # API on 127.0.0.1:3111
 pnpm start:worker
 pnpm test && pnpm test:e2e
 ```
+
+E2E tests need a separate database whose name contains `_test` (they truncate tables), e.g.
+`DATABASE_URL=…/stebritra_test_identity pnpm test:e2e` after `pnpm db:deploy` against it. They
+use a throwaway KEK, never the real one, and a stub mail transport.
+
+## Wallet KEK (one-time setup)
+
+The API refuses to start unless the wallet key-encryption key exists. It is never created
+implicitly. Create it once per environment:
+
+```sh
+pnpm --filter @stebritra/api kek:init   # WALLET_KEK_FILE or /root/secrets/stebritra/wallet-kek
+```
+
+`kek:init` writes 32 random bytes with mode 0600 and refuses if the file already exists. At boot
+the API also refuses a KEK that is group/other readable, not owned by its user, or not 32 bytes,
+and checks it against `KekCheck` (HMAC-SHA256(KEK, "stebritra-kek-check-v<version>")): the first
+boot for a key version records the value, every later boot must match it, so a wrong or replaced
+KEK file stops the API before any wallet is created. Back the KEK up offline: without it, no user
+wallet can ever be decrypted.
+
+**Deployment:** run `api` and `worker` as separate containers and mount the KEK file only into
+`api`. The worker does not import the wallet module and must not be able to read the KEK (jobs
+never sign with user keys, architecture §6.4).
+
+## HTTP and proxy
+
+- `HOST` (default `127.0.0.1`) and `PORT` (default 3111). nginx serves the API same-origin at
+  `https://app.stebritra.com/api/*`; strip the prefix when proxying (`location /api/ { proxy_pass
+  http://127.0.0.1:3111/; }`), so API routes are `/auth/...` internally. The Google redirect URL
+  is then `https://app.stebritra.com/api/auth/google/callback`.
+- `TRUST_PROXY` (default `loopback`): comma-separated IPs/CIDRs (or `loopback`, `linklocal`,
+  `uniquelocal`) whose `X-Forwarded-For` is trusted for `req.ip` (rate limits, audit). Never `true`.
+  nginx must **overwrite** the header with the client address, not append to what the client sent:
+  `proxy_set_header X-Forwarded-For $remote_addr;`
+- Every response has `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`. Request
+  logs redact cookies, `Authorization`, `Referer`, `Location`, `Set-Cookie`, and `token`/`code`/
+  `state` query parameters.
+
+## Sign-in API (identity module)
+
+All POST requests must send the header `X-Stebritra-Csrf: 1` (global CSRF guard; with `Origin`,
+it must be the web app origin). Session cookie: `__Host-stebritra_session` (httpOnly, Secure,
+SameSite=Lax, Path=/); `stebritra_session` when `COOKIE_SECURE=false` (local http only).
+
+| Endpoint | Body | Result |
+|---|---|---|
+| `POST /auth/email/start` | `{ email, next? }` | 202 `{ ok: true }` for any well-formed email (no account enumeration). 429 per IP. |
+| `POST /auth/email/peek` | `{ token }` | 200 `{ email: "a***@domain" }` without consuming; 400 `{ error: "invalid_or_expired" }` for unknown, used or expired links. 429 per IP. |
+| `POST /auth/email/verify` | `{ token, next? }` | 200 `{ user, redirect }` and sets the session cookie; consumes this link and invalidates the email's other open links. 400 `invalid_or_expired`. |
+| `GET /auth/google/start?next=` | | 302 to Google (PKCE, state, nonce). 404 when Google is not configured. |
+| `GET /auth/google/callback` | | 302 to `next`, or to `/signin?error=google` / `/signin?error=google_link`. |
+| `GET /auth/me` | | 200 `{ user: { id, email, displayName, role, wallet: { publicKey } } }`, 401 without a session. |
+| `POST /auth/logout` | | 204, revokes this session (also without one). |
+| `POST /auth/logout-all` | | 200 `{ revoked: n }`, revokes all of the user's sessions. 401 without a session. |
+
+**Magic-link page contract (web app).** The email links to `APP_BASE_URL/auth/verify?token=…&next=…`.
+There is no GET endpoint that consumes a link (mail scanners and login CSRF). The page:
+1. calls `POST /api/auth/email/peek { token }` and shows "Sign in as a***@domain?" (or "This link
+   is invalid or expired" on 400);
+2. on an explicit click, calls `POST /api/auth/email/verify { token, next }`, then navigates to
+   the returned `redirect` (an allow-listed relative path);
+3. sends `Referrer-Policy: no-referrer` itself and loads no third-party resources, since its URL
+   holds the token.
+
+**Google linking rule.** A Google sign-in matches by Google account id first. If an account with
+the same email exists and is not linked yet, it is linked only when Google is authoritative for
+the email (`@gmail.com`/`@googlemail.com`, or a Workspace token whose `hd` equals the email
+domain); otherwise the callback redirects to `/signin?error=google_link` and the user signs in by
+email. If no account has the email, a new one is created.
+
+**Sessions** last `SESSION_TTL_DAYS` (30) at most and die after `SESSION_IDLE_DAYS` (14) without
+use; `lastSeenAt` is refreshed at most once per hour.
+
+**Roles** (`@Authenticated(...roles)`): no hierarchy, list every allowed role. Class-level and
+method-level lists must both allow the user's role; a bare `@Authenticated()` on a method keeps
+the class-level roles.

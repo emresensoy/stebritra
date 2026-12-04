@@ -16,6 +16,7 @@ const WINDOW_MS = 15 * 60_000;
 export class AuthRateLimits {
   readonly emailStart = new RateLimiter(10, WINDOW_MS);
   readonly verify = new RateLimiter(30, WINDOW_MS);
+  readonly peek = new RateLimiter(30, WINDOW_MS);
   readonly googleStart = new RateLimiter(30, WINDOW_MS);
 }
 
@@ -69,6 +70,21 @@ export class AuthService {
     if (userId) {
       await this.audit.record({ actorKind: 'user', actorId: userId, action: 'auth.sign_out', entityType: 'user', entityId: userId });
     }
+  }
+
+  /** Revokes every session of the user (all devices) and clears this browser's cookie. */
+  async signOutEverywhere(user: User, res: Response): Promise<number> {
+    const count = await this.sessions.revokeAll(user.id);
+    res.clearCookie(sessionCookieName(this.env.COOKIE_SECURE), clearCookieOptions(this.env.COOKIE_SECURE));
+    await this.audit.record({
+      actorKind: 'user',
+      actorId: user.id,
+      action: 'auth.sign_out_all',
+      entityType: 'user',
+      entityId: user.id,
+      data: { sessions: count },
+    });
+    return count;
   }
 
   async describe(user: User): Promise<PublicUser> {

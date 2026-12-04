@@ -1,3 +1,4 @@
+import { rolesAllow } from './auth.guard.js';
 import { clearCookieOptions, cookieOptions, oauthCookieName, sessionCookieName } from './cookies.js';
 import { displayNameFromEmail, EmailSchema, normalizeEmail } from './email.js';
 import { safeRedirectPath } from './redirect.js';
@@ -67,5 +68,20 @@ describe('email normalization', () => {
   });
   it('defaults the display name to the local part', () => {
     expect(displayNameFromEmail('alice.b@example.com')).toBe('alice.b');
+  });
+});
+
+describe('role rule', () => {
+  it('an empty method list inherits the class roles', () => {
+    expect(rolesAllow([['admin'], []], 'user')).toBe(false);
+    expect(rolesAllow([['admin'], []], 'admin')).toBe(true);
+    expect(rolesAllow([['admin'], undefined], 'user')).toBe(false);
+  });
+  it('class and method lists must both be satisfied', () => {
+    expect(rolesAllow([['arbiter', 'admin'], ['admin']], 'arbiter')).toBe(false);
+    expect(rolesAllow([['arbiter', 'admin'], ['admin']], 'admin')).toBe(true);
+  });
+  it('no lists means any signed-in user', () => {
+    expect(rolesAllow([undefined, []], 'user')).toBe(true);
   });
 });

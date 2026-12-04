@@ -32,6 +32,22 @@ export class GoogleAuthError extends Error {
 export interface GoogleIdentity {
   sub: string;
   email: string;
+  /** Google Workspace domain, present only for Workspace accounts. */
+  hd?: string;
+}
+
+const GOOGLE_OWNED_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
+
+/**
+ * Whether Google is authoritative for this email, so a Google sign-in may be linked to an
+ * existing Stebritra account with the same email: Gmail addresses, or Workspace accounts whose
+ * `hd` is the email's domain. For other emails a Google account can carry an address that
+ * someone else owns, so no automatic linking.
+ */
+export function googleIsAuthoritativeFor(identity: Pick<GoogleIdentity, 'email' | 'hd'>): boolean {
+  const domain = identity.email.slice(identity.email.lastIndexOf('@') + 1).toLowerCase();
+  if (GOOGLE_OWNED_DOMAINS.has(domain)) return true;
+  return identity.hd !== undefined && identity.hd.toLowerCase() === domain;
 }
 
 /** S256 PKCE challenge for a verifier. */
@@ -107,11 +123,15 @@ export class GoogleOidcClient {
     } catch (err) {
       throw new GoogleAuthError(`id_token rejected: ${(err as { code?: string }).code ?? 'invalid'}`);
     }
+    // A token issued for several audiences, or to another authorized party, was not minted for us alone.
+    if (Array.isArray(payload.aud) && payload.aud.length !== 1) throw new GoogleAuthError('id_token has several audiences');
+    if (payload.azp !== undefined && payload.azp !== this.cfg.clientId) throw new GoogleAuthError('id_token azp mismatch');
     if (payload.nonce !== nonce) throw new GoogleAuthError('id_token nonce mismatch');
     if (payload.email_verified !== true) throw new GoogleAuthError('email not verified by Google');
     if (typeof payload.sub !== 'string' || typeof payload.email !== 'string' || !payload.email.includes('@')) {
       throw new GoogleAuthError('id_token missing sub/email');
     }
-    return { sub: payload.sub, email: payload.email };
+    const hd = typeof payload.hd === 'string' && payload.hd.length > 0 ? payload.hd : undefined;
+    return { sub: payload.sub, email: payload.email, ...(hd ? { hd } : {}) };
   }
 }

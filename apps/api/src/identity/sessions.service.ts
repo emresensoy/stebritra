@@ -6,7 +6,8 @@ import { PrismaService } from '../prisma/prisma.service.js';
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{43}$/;
 /** `lastSeenAt` is refreshed at most this often, to avoid a write on every request. */
-const TOUCH_INTERVAL_MS = 5 * 60_000;
+export const TOUCH_INTERVAL_MS = 60 * 60_000;
+const DAY_MS = 24 * 60 * 60_000;
 
 export interface ResolvedSession {
   sessionId: string;
@@ -21,8 +22,14 @@ export class SessionsService {
     @Inject(ENV) private readonly env: Env,
   ) {}
 
+  /** Absolute lifetime of a session (and the cookie's Max-Age). */
   get ttlMs(): number {
-    return this.env.SESSION_TTL_DAYS * 24 * 60 * 60_000;
+    return this.env.SESSION_TTL_DAYS * DAY_MS;
+  }
+
+  /** A session unused for this long is dead, even before `expiresAt`. */
+  get idleMs(): number {
+    return this.env.SESSION_IDLE_DAYS * DAY_MS;
   }
 
   async create(userId: string, userAgent: string | undefined): Promise<{ token: string; expiresAt: Date }> {
@@ -35,7 +42,7 @@ export class SessionsService {
     return { token, expiresAt };
   }
 
-  /** Returns the live session for a cookie token, or null (unknown, expired, or user disabled). */
+  /** Returns the live session for a cookie token, or null (unknown, expired, idle too long, or user disabled). */
   async resolve(token: string | undefined): Promise<ResolvedSession | null> {
     if (!token || !TOKEN_RE.test(token)) return null;
     const session = await this.prisma.session.findUnique({
@@ -44,7 +51,7 @@ export class SessionsService {
     });
     if (!session) return null;
     const now = Date.now();
-    if (session.expiresAt.getTime() <= now) {
+    if (session.expiresAt.getTime() <= now || now - session.lastSeenAt.getTime() > this.idleMs) {
       await this.prisma.session.deleteMany({ where: { id: session.id } });
       return null;
     }
@@ -65,5 +72,11 @@ export class SessionsService {
       if ((err as { code?: unknown }).code === 'P2025') return null; // already gone
       throw err;
     }
+  }
+
+  /** Deletes every session of a user. Returns how many were revoked. */
+  async revokeAll(userId: string): Promise<number> {
+    const res = await this.prisma.session.deleteMany({ where: { userId } });
+    return res.count;
   }
 }

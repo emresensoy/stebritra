@@ -1,4 +1,4 @@
-import { loadEnv } from './config.js';
+import { isProxyEntry, loadEnv } from './config.js';
 
 const base = { DATABASE_URL: 'postgresql://u:p@localhost:5442/db' };
 
@@ -9,6 +9,28 @@ describe('loadEnv', () => {
     expect(env.COOKIE_SECURE).toBe(true);
     expect(env.WALLET_KEK_FILE).toBe('/root/secrets/stebritra/wallet-kek');
     expect(env.GOOGLE_CLIENT_ID).toBeUndefined();
+  });
+  it('listens on loopback and trusts only loopback proxies by default', () => {
+    const env = loadEnv(base);
+    expect(env.HOST).toBe('127.0.0.1');
+    expect(env.TRUST_PROXY).toEqual(['loopback']);
+    expect(env.SESSION_IDLE_DAYS).toBe(14);
+  });
+  it('accepts an explicit TRUST_PROXY list and refuses true / hop counts / hostnames', () => {
+    expect(loadEnv({ ...base, TRUST_PROXY: '127.0.0.1, 10.0.0.0/8 ,::1,fd00::/8' }).TRUST_PROXY).toEqual([
+      '127.0.0.1',
+      '10.0.0.0/8',
+      '::1',
+      'fd00::/8',
+    ]);
+    for (const bad of ['true', '1', '*', 'nginx', '10.0.0.0/33', '', ' , ']) {
+      expect(() => loadEnv({ ...base, TRUST_PROXY: bad }), bad).toThrow('TRUST_PROXY');
+    }
+    expect(isProxyEntry('uniquelocal')).toBe(true);
+    expect(() => loadEnv({ ...base, HOST: 'localhost' })).toThrow('HOST');
+  });
+  it('refuses an idle timeout longer than the session lifetime', () => {
+    expect(() => loadEnv({ ...base, SESSION_TTL_DAYS: '7', SESSION_IDLE_DAYS: '14' })).toThrow('SESSION_IDLE_DAYS');
   });
   it('parses COOKIE_SECURE=false for local http', () => {
     expect(loadEnv({ ...base, COOKIE_SECURE: 'false' }).COOKIE_SECURE).toBe(false);

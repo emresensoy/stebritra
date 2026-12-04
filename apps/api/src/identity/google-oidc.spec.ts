@@ -1,5 +1,5 @@
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWK } from 'jose';
-import { GOOGLE_TOKEN_URL, GoogleAuthError, GoogleOidcClient, pkceChallenge } from './google-oidc.js';
+import { GOOGLE_TOKEN_URL, GoogleAuthError, googleIsAuthoritativeFor, GoogleOidcClient, pkceChallenge } from './google-oidc.js';
 
 const cfg = { clientId: 'client-123', clientSecret: 'shh', redirectUrl: 'https://api.example/auth/google/callback' };
 
@@ -11,7 +11,7 @@ beforeAll(async () => {
   jwk = { ...(await exportJWK(kp.publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
 });
 
-async function idToken(claims: Record<string, unknown>, opts: { iss?: string; aud?: string; exp?: string | number } = {}) {
+async function idToken(claims: Record<string, unknown>, opts: { iss?: string; aud?: string | string[]; exp?: string | number } = {}) {
   return new SignJWT({ email: 'alice@example.com', email_verified: true, nonce: 'n1', ...claims })
     .setProtectedHeader({ alg: 'RS256', kid: 'k1' })
     .setSubject('google-sub-1')
@@ -58,6 +58,14 @@ describe('GoogleOidcClient', () => {
     expect(body.get('grant_type')).toBe('authorization_code');
   });
 
+  it('accepts a single-entry aud array, a matching azp, and returns hd', async () => {
+    await expect(client().verifyIdToken(await idToken({ azp: cfg.clientId, hd: 'corp.example' }, { aud: [cfg.clientId] }), 'n1')).resolves.toEqual({
+      sub: 'google-sub-1',
+      email: 'alice@example.com',
+      hd: 'corp.example',
+    });
+  });
+
   it('accepts the legacy issuer form', async () => {
     await expect(client().verifyIdToken(await idToken({}, { iss: 'accounts.google.com' }), 'n1')).resolves.toBeTruthy();
   });
@@ -70,6 +78,8 @@ describe('GoogleOidcClient', () => {
     ['email not verified', () => idToken({ email_verified: false })],
     ['email_verified as string', () => idToken({ email_verified: 'true' })],
     ['missing email', () => idToken({ email: undefined })],
+    ['several audiences', () => idToken({}, { aud: [cfg.clientId, 'other-client'] })],
+    ['azp of another client', () => idToken({ azp: 'other-client' })],
   ])('rejects: %s', async (_name, make) => {
     await expect(client().verifyIdToken(await make(), 'n1')).rejects.toBeInstanceOf(GoogleAuthError);
   });
@@ -92,5 +102,18 @@ describe('GoogleOidcClient', () => {
     await expect(client(bad as never).exchangeCode('c', 'v')).rejects.toThrow('token endpoint returned 400');
     const down = vi.fn().mockRejectedValue(new Error('ECONNRESET'));
     await expect(client(down as never).exchangeCode('c', 'v')).rejects.toThrow('token endpoint unreachable');
+  });
+});
+
+describe('googleIsAuthoritativeFor (auto-link rule)', () => {
+  it.each([
+    [{ email: 'a@gmail.com' }, true],
+    [{ email: 'a@GoogleMail.com' }, true],
+    [{ email: 'a@corp.example', hd: 'corp.example' }, true],
+    [{ email: 'a@corp.example' }, false],
+    [{ email: 'a@corp.example', hd: 'other.example' }, false],
+    [{ email: 'a@outlook.com' }, false],
+  ])('%j → %s', (identity, expected) => {
+    expect(googleIsAuthoritativeFor(identity)).toBe(expected);
   });
 });

@@ -4,6 +4,15 @@ import { isUniqueViolation } from '../common/prisma-errors.js';
 import type { User } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { displayNameFromEmail, normalizeEmail } from './email.js';
+import { googleIsAuthoritativeFor, type GoogleIdentity } from './google-oidc.js';
+
+/** An account with this email exists, and Google is not authoritative for the email: no auto-link. */
+export class GoogleLinkRefusedError extends Error {
+  override name = 'GoogleLinkRefusedError';
+  constructor() {
+    super('existing account not linked: Google is not authoritative for this email');
+  }
+}
 
 export interface FoundUser {
   user: User;
@@ -44,21 +53,22 @@ export class UsersService {
   }
 
   /**
-   * Google sign-in: match by `sub` first; otherwise link to the user with the same (Google-verified)
-   * email; otherwise create. An account already linked to a different Google `sub` is never relinked.
+   * Google sign-in: match by `sub` first. Otherwise, if no account has the email, create one.
+   * If an account has the email, link it only when Google is authoritative for that email
+   * (Gmail, or a Workspace account whose `hd` is the email's domain); otherwise throw
+   * GoogleLinkRefusedError (the user signs in by email instead). An account already linked to a
+   * different Google `sub` is never relinked.
    */
-  async findOrCreateForGoogle(sub: string, rawEmail: string): Promise<FoundUser> {
-    const bySub = await this.prisma.user.findUnique({ where: { googleSub: sub } });
+  async findOrCreateForGoogle(identity: GoogleIdentity): Promise<FoundUser> {
+    const bySub = await this.prisma.user.findUnique({ where: { googleSub: identity.sub } });
     if (bySub) return { user: bySub, created: false };
 
-    const email = normalizeEmail(rawEmail);
+    const email = normalizeEmail(identity.email);
     const byEmail = await this.prisma.user.findUnique({ where: { email } });
-    if (!byEmail) {
-      const found = await this.findOrCreateByEmail(email, 'google', sub);
-      if (found.created || found.user.googleSub === sub) return found;
-      return this.link(found.user, sub);
-    }
-    return this.link(byEmail, sub);
+    const found = byEmail ? { user: byEmail, created: false } : await this.findOrCreateByEmail(email, 'google', identity.sub);
+    if (found.created || found.user.googleSub === identity.sub) return found;
+    if (!googleIsAuthoritativeFor(identity)) throw new GoogleLinkRefusedError();
+    return this.link(found.user, identity.sub);
   }
 
   private async link(user: User, sub: string): Promise<FoundUser> {

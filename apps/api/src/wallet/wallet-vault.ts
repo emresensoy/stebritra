@@ -1,4 +1,4 @@
-import { openSecret, sealSecret, WalletCryptoError } from './wallet-crypto.js';
+import { openSecret, sealSecret, walletAad, WalletCryptoError } from './wallet-crypto.js';
 
 /**
  * Holds the KEK and seals/opens wallet secrets. Not exported from WalletModule: only the wallet
@@ -15,16 +15,16 @@ export class WalletVault {
     this.#kek = kek;
   }
 
-  /** Encrypts an Ed25519 seed for `userId` (AAD = user id). */
-  seal(userId: string, seed: Uint8Array): { encryptedSecret: Buffer; keyVersion: number } {
-    return { encryptedSecret: sealSecret(this.#kek, seed, userId), keyVersion: this.keyVersion };
+  /** Encrypts an Ed25519 seed (AAD = `stebritra:wallet:v1:<userId>:<publicKey>`). */
+  seal(userId: string, publicKey: string, seed: Uint8Array): { encryptedSecret: Buffer; keyVersion: number } {
+    return { encryptedSecret: sealSecret(this.#kek, seed, walletAad(userId, publicKey)), keyVersion: this.keyVersion };
   }
 
   /** Decrypts a sealed seed. The caller must zero the returned buffer after use. */
-  open(userId: string, encryptedSecret: Uint8Array, keyVersion: number): Buffer {
+  open(userId: string, publicKey: string, encryptedSecret: Uint8Array, keyVersion: number): Buffer {
     // Only one KEK version exists in the MVP; rotation adds a version → key map here.
     if (keyVersion !== this.keyVersion) throw new WalletCryptoError();
-    return openSecret(this.#kek, Buffer.from(encryptedSecret), userId);
+    return openSecret(this.#kek, Buffer.from(encryptedSecret), walletAad(userId, publicKey));
   }
 
   toJSON() {

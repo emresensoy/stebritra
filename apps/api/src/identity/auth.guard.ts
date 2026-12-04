@@ -33,19 +33,36 @@ export class SessionGuard implements CanActivate {
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
-    const token = parseCookies(req.headers.cookie)[sessionCookieName(this.env.COOKIE_SECURE)];
-    const auth = await this.sessions.resolve(token);
-    if (!auth) throw new UnauthorizedException({ error: 'unauthenticated' });
-    const roles = this.reflector.getAllAndOverride<UserRole[] | undefined>(ROLES, [ctx.getHandler(), ctx.getClass()]);
-    if (roles?.length && !roles.includes(auth.user.role)) throw new ForbiddenException({ error: 'forbidden' });
-    req.auth = auth;
+    // The guard may run twice (class + method decorator); resolve the session once per request.
+    let auth = req.auth;
+    if (!auth) {
+      const token = parseCookies(req.headers.cookie)[sessionCookieName(this.env.COOKIE_SECURE)];
+      auth = (await this.sessions.resolve(token)) ?? undefined;
+      if (!auth) throw new UnauthorizedException({ error: 'unauthenticated' });
+      req.auth = auth;
+    }
+    const lists = [
+      this.reflector.get<UserRole[] | undefined>(ROLES, ctx.getClass()),
+      this.reflector.get<UserRole[] | undefined>(ROLES, ctx.getHandler()),
+    ];
+    if (!rolesAllow(lists, auth.user.role)) throw new ForbiddenException({ error: 'forbidden' });
     return true;
   }
 }
 
 /**
+ * Role rule: every non-empty role list (class level and method level) must contain the user's
+ * role. An empty list (`@Authenticated()`) adds no constraint, so a method-level
+ * `@Authenticated()` keeps the class-level roles. Lists combine with AND, never override.
+ */
+export function rolesAllow(lists: (readonly UserRole[] | undefined)[], role: UserRole): boolean {
+  return lists.every((l) => !l?.length || l.includes(role));
+}
+
+/**
  * Requires a signed-in user. With roles, the user's role must be one of them (no implicit
  * hierarchy: write `@Authenticated('arbiter', 'admin')` if admins may also act as arbiters).
+ * Class-level and method-level roles must both be satisfied (see `rolesAllow`).
  * Modules using it import IdentityModule.
  */
 export const Authenticated = (...roles: UserRole[]) => applyDecorators(SetMetadata(ROLES, roles), UseGuards(SessionGuard));

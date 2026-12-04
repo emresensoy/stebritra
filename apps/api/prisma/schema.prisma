@@ -97,6 +97,14 @@ model Wallet {
   updatedAt       DateTime       @updatedAt
 }
 
+/// HMAC-SHA256(KEK, "stebritra-kek-check-v<version>"). Checked at API boot so a wrong or replaced
+/// KEK file is detected before any wallet is created or opened.
+model KekCheck {
+  version   Int      @id
+  checkHmac String
+  createdAt DateTime @default(now())
+}
+
 // ───────────────────────────── catalog / media ─────────────────────────────
 
 enum ListingVisibility {

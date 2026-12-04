@@ -40,7 +40,7 @@ export class WalletService {
     const seed = kp.rawSecretKey();
     let sealed: { encryptedSecret: Buffer; keyVersion: number };
     try {
-      sealed = this.vault.seal(userId, seed);
+      sealed = this.vault.seal(userId, publicKey, seed);
     } finally {
       seed.fill(0);
     }
