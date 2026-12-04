@@ -118,15 +118,18 @@ export class AuthController {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const google = this.requireGoogle();
-    if (!this.limits.googleStart.consume(ipKey(req.ip))) throw tooMany();
+    // A browser navigation, not a fetch: failures go back to the sign-in page, never a JSON error.
+    res.set('Cache-Control', 'no-store');
+    if (!this.google || !this.limits.googleStart.consume(ipKey(req.ip))) {
+      return res.redirect(302, this.appUrl(`${SIGNIN_PATH}?error=google`));
+    }
+    const google = this.google;
     const state = { s: randomToken(), v: randomToken(), n: randomToken(), r: safeRedirectPath(q.next) };
     res.cookie(
       oauthCookieName(this.env.COOKIE_SECURE),
       Buffer.from(JSON.stringify(state)).toString('base64url'),
       cookieOptions(this.env.COOKIE_SECURE, OAUTH_COOKIE_TTL_MS),
     );
-    res.set('Cache-Control', 'no-store');
     return res.redirect(302, google.authorizationUrl({ state: state.s, codeVerifier: state.v, nonce: state.n }));
   }
 

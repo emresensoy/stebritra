@@ -7,7 +7,7 @@
 | Routing | `/api/*` → `127.0.0.1:3111` with `/api` stripped; everything else → `127.0.0.1:3110` |
 | Client IP | `X-Forwarded-For $remote_addr` (set, not appended); API `TRUST_PROXY` = loopback |
 | Upload limit | `client_max_body_size 12m` |
-| Access log | off for `location = /auth/verify` (the emailed link carries its token in the query string) |
+| Access log | off for `location ~ ^/auth/verify/?$` (the emailed link carries its token in the query string) |
 | TLS | Let's Encrypt via `certbot --nginx`, HTTP → HTTPS redirect, expires Mar  4 09:10:59 2027 GMT, renewed by the certbot timer |
 
 ## Services (systemd, set up 2026-12-04)

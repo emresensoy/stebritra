@@ -415,8 +415,9 @@ describe('identity, wallet, notifications (e2e)', () => {
       }
     });
 
-    it('Google routes are 404 while Google is not configured', async () => {
-      await http.get('/auth/google/start').expect(404);
+    it('Google start goes back to /signin?error=google and the callback is 404 while Google is not configured', async () => {
+      const res = await http.get('/auth/google/start').expect(302);
+      expect(res.headers.location).toMatch(/\/signin\?error=google$/);
       await http.get('/auth/google/callback').query({ code: 'x', state: 'y' }).expect(404);
     });
   });
