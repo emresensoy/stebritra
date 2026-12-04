@@ -28,3 +28,7 @@ test-results/
 apps/api/src/generated/
 /.tools/
 /.claude/worktrees/
+
+# Soroban build output
+/contracts/target/
+/contracts/*/test_snapshots/
