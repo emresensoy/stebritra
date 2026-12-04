@@ -86,7 +86,8 @@ model Wallet {
   userId          String         @unique @db.Uuid
   user            User           @relation(fields: [userId], references: [id])
   publicKey       String         @unique
-  /// AES-256-GCM(secret) as iv ‖ ciphertext ‖ tag, under KEK version `keyVersion`. Null for
+  /// Format byte 0x01 ‖ iv(12) ‖ AES-256-GCM(seed) ‖ tag(16) under KEK version `keyVersion`,
+  /// AAD `stebritra:wallet:v1:<userId>:<publicKey>`. Null for
   /// `external` wallets.
   encryptedSecret Bytes?
   keyVersion      Int?
