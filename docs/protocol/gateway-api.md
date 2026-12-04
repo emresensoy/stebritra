@@ -248,7 +248,8 @@ Other errors: 400 (malformed body), 429 `rate_limited`.
    `snr`, then the smallest gateway id. Only that gateway continues with the steps below and pays
    from its own wallet; every other daemon does nothing for this press (no quote, no signature, no
    downlink, no declined report). All daemons see the same uplink, so they agree without talking to
-   each other. Simulated uplinks skip this step.
+   each other. Simulated uplinks skip this step. Receptions forwarded by Packet Broker
+   (`gateway_id: "packetbroker"`) never count, so fleet gateways must be on the device's TTN cluster.
 3. Type 1:
    1. `quote`;
    2. wallet `preflight(payTo, amount)` by simulation. On a failure, send the downlink with that

@@ -42,7 +42,9 @@ LoRaWAN class A only receives right after an uplink. Paying takes about 5–15 s
 the RX windows. So the result reaches the device on a later uplink. After a type 1 or type 2 uplink, the device sends a
 type 3 poll after **20 s**, and again every 30 s up to 3 times, until a port 11 downlink arrives.
 That is at most 4 polls in total (20 s, 50 s, 80 s, 110 s); after that the screen shows `NO ANSWER`.
-The gateway ignores polls; they exist to open receive windows.
+A poll opens a receive window. It pays nothing: the gateway that produced the answer for that press
+queues it again, and no other gateway answers (in fleet mode the gateways that lost the arbitration
+stay silent).
 
 Device behaviour (agreed 2026-12-04):
 - While it waits for an answer, the device sends no new press and shows `BUSY`.

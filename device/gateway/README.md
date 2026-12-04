@@ -51,6 +51,9 @@ Known limits:
 - If the relay times out, the payment may still have gone through. The device then shows `ERROR`,
   and the same press is not paid again within the window.
 - The duplicate memory is in RAM only, so it is lost when the daemon restarts.
+- Fleet mode: a daemon that missed the first frame of a press (MQTT QoS 0 gap during a reconnect, or a
+  restart) may arbitrate a later frame of the same counter differently, so in theory two gateways can
+  pay one press. In practice this does not happen: the device sends each press once, then only polls.
 
 ## Fleet mode (several gateways, one sensor)
 
@@ -63,8 +66,13 @@ signal.
 
 For each type 1/2 press, before the quote or anything else, every daemon runs the same pure function
 (`src/fleet.ts`) on the uplink's `rx_metadata`:
-- Only entries whose `gateway_id` is in `FLEET_GATEWAY_IDS` count. Entries of other gateways and of
-  Packet Broker (no `gateway_id` string) are ignored. A gateway listed twice counts with its best entry.
+- Only entries whose `gateway_id` is in `FLEET_GATEWAY_IDS` count. Entries of other gateways are
+  ignored. A gateway listed twice counts with its best entry.
+- Packet Broker: a reception on another cluster or network arrives as an entry with
+  `gateway_ids.gateway_id: "packetbroker"` and the real gateway in `packet_broker.forwarder_gateway_id`.
+  The forwarder id is not read, so traffic via Packet Broker never counts as a fleet receiver, and
+  `packetbroker` is refused in `FLEET_GATEWAY_IDS`. All fleet gateways must therefore be registered on
+  the same TTN cluster as the device (`eu1` for `heltec-ab02s`).
 - Best = highest `rssi`; on a tie the highest `snr`; on a tie the smallest gateway id. A missing rssi
   (or snr) ranks below a present one.
 - `mine`: this gateway is the best, so it handles the press as usual. `other`: another fleet gateway
@@ -81,9 +89,15 @@ answers it produced, so the others stay silent. TTN itself picks the gateway tha
 Simulated uplinks (`ACCEPT_SIMULATED=1`) carry no real `rx_metadata` and bypass the arbitration: every
 fleet daemon that accepts them pays. Turn `ACCEPT_SIMULATED` on for one fleet daemon only.
 
-Limits: there is no failover. If the winner's daemon is stopped or offline, nobody handles that press
-and the device shows `NO ANSWER`. A refusal by the winner's wallet (limit, no funds, revoked key) is
-the answer; no other gateway tries.
+Limits:
+- Every daemon serving the sensor must have the identical `FLEET_GATEWAY_IDS`; otherwise two daemons
+  can each decide `mine` for the same press. A daemon in range without fleet mode, or still running
+  code without it, pays every press.
+- To change the fleet (add, remove or rename a gateway): stop all fleet daemons, update every
+  `gateway.env`, then start them together.
+- There is no failover. If the winner's daemon is stopped or offline, nobody handles that press and
+  the device shows `NO ANSWER`. A refusal by the winner's wallet (limit, no funds, revoked key) is the
+  answer; no other gateway tries.
 
 ## Files
 
