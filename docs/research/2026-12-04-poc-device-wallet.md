@@ -98,3 +98,19 @@ no slot changes. I2C was clean (`dmesg | grep rk3x-i2c` = 0) before and after.
 - [V] Low-S normalization is required. In a sample, 7 of 8 chip signatures were high-S. The client
   normalizes with `s = n - s`, which keeps the signature valid.
 - [V] `stebritra-hw` prints hex in upper case. Compare case-insensitively.
+
+## Contract v1 on testnet with USDC (2026-12-04)
+
+`contracts/device-wallet` v1 (commit `62cb54d`), after a security review with no critical/high
+findings. Wallet `CBXIGKXOLW6K3SYTQSTFARSWFVMGLTQCUVG7OOQCWCGFMMJASHAVGQIT`:
+- deployed with the chip key (deploy tx `073c22e9…f950`);
+- token: testnet USDC SAC;
+- policy: per_tx 1 USDC, daily 5 USDC, one payee;
+- funded with 20 USDC.
+
+| Attempt | Result |
+|---|---|
+| 1 USDC, chip-signed | ✅ `72f1012e…ee4d` (386 ms) |
+| 1 USDC, chip-signed | ✅ `53a1d2fa…412f` (411 ms) |
+| 2 USDC, chip-signed (over per-tx) | ❌ `Error(Auth, InvalidAction)` |
+| `preflight(payee, 2 USDC)` | ❌ `Error(Contract, #5)` = `OverPerTxLimit`; the reason is visible here |
