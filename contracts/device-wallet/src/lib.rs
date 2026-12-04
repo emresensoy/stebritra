@@ -4,11 +4,13 @@
 //! is compromised:
 //! - the device may only call `transfer` on the wallet's token, from the wallet;
 //! - each payment is at most `per_tx`;
-//! - payments per UTC day (ledger time) total at most `daily`;
+//! - payments per UTC day (ledger time) total at most `daily`; the budget resets at 00:00 UTC, so
+//!   up to 2 × `daily` can leave within minutes around midnight;
 //! - if `payees` is not empty, only those recipients are allowed.
 //!
 //! The owner (any Stellar address) changes the limits, rotates or revokes the device key, withdraws
-//! without limits and upgrades the contract. The device never pays fees: a separate account submits
+//! without limits, upgrades the contract and hands over ownership (two steps). After a compromise,
+//! rotate to a **new** key: entries the old key pre-signed become valid again if the same key returns. The device never pays fees: a separate account submits
 //! its transactions.
 #![no_std]
 
@@ -16,12 +18,14 @@ use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
     contract, contracterror, contractevent, contractimpl, contracttype,
     crypto::Hash,
-    symbol_short, token, Address, Bytes, BytesN, Env, TryFromVal, Vec,
+    symbol_short, token, Address, Bytes, BytesN, Env, MuxedAddress, TryFromVal, Vec,
 };
 
 const DAY_SECONDS: u64 = 86_400;
 const TTL_THRESHOLD: u32 = 100_000;
 const TTL_EXTEND: u32 = 500_000;
+/// Keeps the instance entry (read on every payment) small.
+pub const MAX_PAYEES: u32 = 20;
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -68,6 +72,7 @@ pub struct WalletInfo {
 #[derive(Clone)]
 enum DataKey {
     Owner,
+    PendingOwner,
     Key,
     Token,
     Policy,
@@ -90,6 +95,7 @@ pub enum Error {
     /// The owner revoked the device key.
     KeyRevoked = 8,
     InvalidKey = 9,
+    NoPendingOwner = 10,
 }
 
 #[contractevent]
@@ -104,6 +110,16 @@ pub struct KeyRotated {
 
 #[contractevent]
 pub struct KeyRevoked {}
+
+#[contractevent]
+pub struct OwnerProposed {
+    pub new_owner: Address,
+}
+
+#[contractevent]
+pub struct OwnerChanged {
+    pub owner: Address,
+}
 
 #[contractevent]
 pub struct Withdrawn {
@@ -125,7 +141,7 @@ pub struct DevicePayment {
 pub struct DeviceWallet;
 
 fn validate_policy(policy: &Policy) -> Result<(), Error> {
-    if policy.per_tx <= 0 || policy.daily <= 0 || policy.per_tx > policy.daily {
+    if policy.per_tx <= 0 || policy.daily <= 0 || policy.per_tx > policy.daily || policy.payees.len() > MAX_PAYEES {
         return Err(Error::InvalidPolicy);
     }
     Ok(())
@@ -229,6 +245,24 @@ impl DeviceWallet {
         Ok(())
     }
 
+    /// Step 1 of an ownership hand-over; the new owner must call `accept_owner`.
+    pub fn propose_owner(env: Env, new_owner: Address) {
+        require_owner(&env);
+        env.storage().instance().set(&DataKey::PendingOwner, &new_owner);
+        OwnerProposed { new_owner }.publish(&env);
+    }
+
+    pub fn accept_owner(env: Env) -> Result<(), Error> {
+        let s = env.storage().instance();
+        let new_owner: Address = s.get(&DataKey::PendingOwner).ok_or(Error::NoPendingOwner)?;
+        new_owner.require_auth();
+        s.set(&DataKey::Owner, &new_owner);
+        s.remove(&DataKey::PendingOwner);
+        bump(&env);
+        OwnerChanged { owner: new_owner }.publish(&env);
+        Ok(())
+    }
+
     pub fn upgrade(env: Env, wasm_hash: BytesN<32>) {
         require_owner(&env);
         env.deployer().update_current_contract(soroban_sdk::ContractExecutable::Wasm(wasm_hash));
@@ -303,7 +337,8 @@ impl CustomAccountInterface for DeviceWallet {
                 return Err(Error::ContextNotAllowed);
             }
             let from = Address::try_from_val(&env, &c.args.get_unchecked(0)).map_err(|_| Error::BadArguments)?;
-            let to = Address::try_from_val(&env, &c.args.get_unchecked(1)).map_err(|_| Error::BadArguments)?;
+            // SAC `transfer` takes a MuxedAddress; limits apply to the underlying account.
+            let to = MuxedAddress::try_from_val(&env, &c.args.get_unchecked(1)).map_err(|_| Error::BadArguments)?.address();
             let amount = i128::try_from_val(&env, &c.args.get_unchecked(2)).map_err(|_| Error::BadArguments)?;
             if from != me {
                 return Err(Error::BadArguments);
@@ -328,3 +363,5 @@ impl CustomAccountInterface for DeviceWallet {
 
 #[cfg(test)]
 mod test;
+#[cfg(test)]
+mod test_e2e;

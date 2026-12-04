@@ -246,3 +246,33 @@ fn constructor_validates_policy_and_key() {
     }));
     assert!(r.is_err());
 }
+
+#[test]
+fn ownership_hand_over_takes_two_steps() {
+    let s = setup(true);
+    let c = client(&s);
+    let next = Address::generate(&s.env);
+    assert_eq!(c.try_accept_owner(), Err(Ok(Error::NoPendingOwner)));
+    assert!(c.try_propose_owner(&next).is_err()); // needs the current owner
+    s.env.mock_all_auths();
+    c.propose_owner(&next);
+    assert_eq!(c.info().owner, s.owner);
+    c.accept_owner();
+    assert_eq!(s.env.auths()[0].0, next);
+    assert_eq!(c.info().owner, next);
+    assert_eq!(c.try_accept_owner(), Err(Ok(Error::NoPendingOwner)));
+}
+
+#[test]
+fn payee_list_is_capped() {
+    let s = setup(true);
+    s.env.mock_all_auths();
+    let c = client(&s);
+    let mut payees = Vec::new(&s.env);
+    for _ in 0..MAX_PAYEES {
+        payees.push_back(Address::generate(&s.env));
+    }
+    c.set_policy(&Policy { per_tx: 10, daily: 20, payees: payees.clone() });
+    payees.push_back(Address::generate(&s.env));
+    assert_eq!(c.try_set_policy(&Policy { per_tx: 10, daily: 20, payees }), Err(Ok(Error::InvalidPolicy)));
+}
