@@ -156,7 +156,8 @@ function decodeEntry(b64: string) {
 test("type 1: quote → preflight → simulate → sign → relay with invoice and record → PAID downlink", async () => {
   const s = setup();
   const out = (await s.gw.handle(uplink(T1)))!;
-  assert.deepEqual(s.calls, [`quote ${wallet} telemetry 12`, `preflight ${payTo} 500000`, `simulate ${payTo} 500000`, "sign 1060", "relay"]);
+  // The recording simulation runs together with the preflight (both read-only).
+  assert.deepEqual(s.calls, [`quote ${wallet} telemetry 12`, `simulate ${payTo} 500000`, `preflight ${payTo} 500000`, "sign 1060", "relay"]);
   // The quote request carries the device's signature over quoteDigest (D-027).
   const qa = s.quoteAuths[0]!;
   assert.match(qa.signature, /^[0-9a-f]{128}$/);
@@ -359,6 +360,13 @@ test("declined report: a failing, throwing or hanging report never changes or de
       assert.match(line, warn);
     }
   }
+});
+
+test("type 1: a preflight rejection wins over a failing simulation run with it; nothing is signed", async () => {
+  const s = setup({ preflight: { ok: false, result: Result.PayeeNotAllowed, reason: "PayeeNotAllowed" }, simError: new ChainError(Result.NoFunds, "InsufficientBalance") });
+  const out = (await s.gw.handle(uplink(T1)))!;
+  assert.equal(out.result, Result.PayeeNotAllowed);
+  assert.ok(!s.calls.some((c) => c.startsWith("sign") || c === "relay"));
 });
 
 test("type 1: quote failure or a quote the gateway refuses → ERROR, no chain calls after it", async () => {

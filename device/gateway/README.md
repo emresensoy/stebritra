@@ -16,7 +16,7 @@ typechecks.
 
 | Uplink (FPort 10) | What the gateway does |
 |---|---|
-| 1 telemetry | chip signs the quote request (D-027) → `POST /v1/data/quote` → checks the quote (token = `USDC_SAC`, amount ≤ `MAX_QUOTE_AMOUNT`, not expired) → wallet `preflight(payTo, amount)` by simulation (a rejection goes to the downlink and no payment is signed; the report is signed after the downlink is sent and before the next press is handled, then sent as `POST /v1/data/declined` so the owner panel can show it) → recording simulation of `transfer(wallet, payTo, amount)`; the returned auth entry must match the expected transfer exactly → chip signs → `POST /v1/relay` with the invoice and the record |
+| 1 telemetry | chip signs the quote request (D-027) → `POST /v1/data/quote` → checks the quote (token = `USDC_SAC`, amount ≤ `MAX_QUOTE_AMOUNT`, not expired) → wallet `preflight(payTo, amount)` by simulation, together with the recording simulation below (a rejection goes to the downlink and no payment is signed; the report is signed after the downlink is sent and before the next press is handled, then sent as `POST /v1/data/declined` so the owner panel can show it) → recording simulation of `transfer(wallet, payTo, amount)`; the returned auth entry must match the expected transfer exactly → chip signs → `POST /v1/relay` with the invoice and the record |
 | 2 "hacked firmware" | builds `transfer(wallet, ATTACKER_ACCOUNT, amount × 10^4)` locally, no preflight or simulation → chip signs → relay without invoice. The wallet contract rejects it. |
 | 3 poll | no payment; if that counter already has an answer, it is queued again (the poll opens a receive window) |
 

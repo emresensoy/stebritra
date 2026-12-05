@@ -38,8 +38,11 @@ an address that is not allowed (an "attacker"), and skips its own pre-check. The
 | 0 | type | u8 | `0x03` |
 | 1–2 | counter | u16 | counter of the press being waited for |
 
-LoRaWAN class A only receives right after an uplink. Paying takes about 5–15 s, which is longer than
-the RX windows. So the result reaches the device on a later uplink. After a type 1 or type 2 uplink, the device sends a
+LoRaWAN class A only receives right after an uplink. Paying usually takes about 4–6 s from TTN's
+receipt (the relay waits for a Stellar ledger). Since 2026-12-05 the sensors' RX1 delay is 10 s
+(TTN `mac_settings.desired_rx1_delay = RX_DELAY_10`, sent to the device as `RXTimingSetupReq`), so
+the result usually reaches the device in the receive windows of the press itself. When it is
+slower, it reaches the device on a later uplink. After a type 1 or type 2 uplink, the device sends a
 type 3 poll after **20 s**, and again every 30 s up to 3 times, until a port 11 downlink arrives.
 That is at most 4 polls in total (20 s, 50 s, 80 s, 110 s); after that the screen shows `NO ANSWER`.
 A poll opens a receive window. It pays nothing: the gateway that produced the answer for that press

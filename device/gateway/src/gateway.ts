@@ -406,6 +406,13 @@ export class Gateway {
         return this.#outcome(up.deviceId, 1, msg.counter, Result.Error, ctx.amountMilli, bad);
       }
 
+      // The preflight and the recording simulation are both read-only: run them together to answer
+      // sooner (the downlink must reach the sensor's receive window). Nothing is signed unless the
+      // preflight passed; a simulation error counts only then.
+      const simulated = this.#d.chain.simulatedEntry(quote.payTo, quote.amount).then(
+        (entry) => ({ entry }),
+        (err: unknown) => ({ err }),
+      );
       const pre = await this.#d.chain.preflight(quote.payTo, quote.amount);
       if (!pre.ok) {
         log.warn({ counter: msg.counter, result: pre.result, reason: pre.reason }, "preflight rejected, not signing");
@@ -414,8 +421,9 @@ export class Gateway {
       }
       log.info({ counter: msg.counter, dailyLeft: pre.remaining.toString() }, "preflight ok");
 
-      const entry = await this.#d.chain.simulatedEntry(quote.payTo, quote.amount);
-      const authEntry = await this.#sign(entry, ctx);
+      const sim = await simulated;
+      if ("err" in sim) throw sim.err;
+      const authEntry = await this.#sign(sim.entry, ctx);
       return await this.#relay(up.deviceId, 1, msg.counter, ctx.amountMilli, { authEntry, invoiceId: quote.invoiceId, record: this.#record(msg, up) }, ctx);
     } catch (err) {
       return this.#failure(up.deviceId, 1, msg.counter, ctx.amountMilli, err);
