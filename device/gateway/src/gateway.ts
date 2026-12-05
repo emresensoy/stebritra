@@ -149,7 +149,9 @@ export class Gateway {
     }
     // Several sensors share one gateway: every key, counter and answer is per TTN end device.
     const dev = up.deviceId;
-    const frameKey = up.uplinkId ?? `${dev}/${up.fCnt}/${up.payload.toString("hex")}`;
+    // TTN does not always send an `as:up:` id. Without devAddr, the first frames after a rejoin
+    // (fCnt and payload as in the old session) would be taken for re-deliveries.
+    const frameKey = up.uplinkId ?? `${dev}/${up.devAddr ?? "-"}/${up.fCnt}/${up.payload.toString("hex")}`;
     if (this.#frames.has(frameKey)) {
       log.info({ device: dev, fCnt: up.fCnt, counter: msg.counter }, "duplicate uplink dropped");
       return Promise.resolve(undefined);

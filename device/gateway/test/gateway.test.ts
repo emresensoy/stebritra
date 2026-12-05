@@ -501,6 +501,15 @@ test("de-dup: fCnt going backwards (reboot/rejoin) forgets answered presses", as
   assert.equal(s.relays.length, 2);
 });
 
+test("de-dup without a TTN uplink id: a rejoin that repeats fCnt and payload is a new press, an exact re-delivery is not", async () => {
+  const s = setup();
+  await s.gw.handle(uplink(T1, { uplinkId: undefined, fCnt: 0, devAddr: "260B1D49" }));
+  await s.gw.handle(uplink(T1, { uplinkId: undefined, fCnt: 0, devAddr: "260B1D49" }));
+  assert.equal(s.relays.length, 1);
+  await s.gw.handle(uplink(T1, { uplinkId: undefined, fCnt: 0, devAddr: "260B4EA9" }));
+  assert.equal(s.relays.length, 2);
+});
+
 test("de-dup: a new devAddr of the same device is a new session (rejoin), so its counter may repeat", async () => {
   const s = setup();
   await s.gw.handle(uplink(T1, { devAddr: "260B0001" }));
