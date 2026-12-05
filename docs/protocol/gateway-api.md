@@ -22,7 +22,8 @@ token is not the configured USDC SAC. Only wallets in this table can use `/v1/re
 These endpoints are machine-to-machine JSON. They do not need the `X-Stebritra-Csrf` header.
 Rate limits (per API process):
 - quote: 30 per minute per IP;
-- relay: 30 per minute per IP, and 30 per hour per wallet;
+- relay: 30 per minute per IP, and 30 distinct entries per hour per wallet (after the entry,
+  invoice and expiration checks; see §2);
 - declined report: 30 per minute per IP, and 20 per hour per wallet (below the relay's 30, so
   declined reports can never fill the 60-per-hour `RelayAttempt` cap and hide relay refusals);
 - `GET /v1/data` and `GET /v1/fleet`: 120 per minute per IP (shared).
@@ -97,7 +98,7 @@ The service checks, in this order, and stops at the first failure:
    key, as the wallet's `__check_auth` will (else 400 `invalid_entry` with `detail: "bad_signature"`,
    with no simulation and nothing recorded): payload = sha256 of the entry's HashIdPreimage
    (`WithAddress` form for `addressV2`); P-256 is ECDSA over that payload with raw r‖s and
-   low S only; Ed25519 signs the 32-byte payload. Then the per-wallet rate limit.
+   low S only; Ed25519 signs the 32-byte payload.
 3. If `invoiceId` is set, the invoice must:
    - exist;
    - belong to this wallet;
@@ -105,6 +106,9 @@ The service checks, in this order, and stops at the first failure:
    - have a token, `payTo` and `amount` equal to the entry's token, `to` and `amount` exactly.
    A pending invoice is resolved first (see below).
 4. The signature expiration is from the latest ledger to the latest ledger + 120, inclusive.
+   Then the per-wallet rate limit (30 per hour). It counts each distinct auth entry once per hour,
+   and it comes after the checks above, so resending a genuine signed entry (they are public on the
+   ledger) never uses up the device's quota: an old entry is expired, and a repeat costs nothing.
 5. An enforcing simulation (the wallet's `__check_auth` runs). This happens outside the relayer's
    queue, so failing entries never wait in it. It fails if the resource fee exceeds 0.1 XLM
    (result 6).

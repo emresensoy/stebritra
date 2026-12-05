@@ -142,7 +142,6 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
     }
     // Forged entries end here: no simulation, no per-wallet quota used, nothing recorded.
     this.parse(() => verifyEntrySignature(p, device.publicKey, networkPassphrase(this.env)));
-    if (!this.limits.relayWallet.consume(`wallet:${p.wallet}`)) throw httpError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited');
 
     if (input.invoiceId) {
       const early = await this.network(() => this.invoiceGate(input.invoiceId!, p));
@@ -153,6 +152,11 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
 
     const latestLedger = await this.network(() => this.relayer.latestLedger());
     this.parse(() => checkExpiration(p, latestLedger));
+
+    // The per-wallet quota comes after every check a resent genuine entry fails (an old one is
+    // expired; a paid invoice answers above), and counts each distinct entry once: a replay of a
+    // public signed entry can never use up the device's quota.
+    if (!this.limits.consumeWalletEntry(p.wallet, p.entryHash)) throw httpError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited');
 
     // Failing entries (bad signature, limits, balance) end here, without entering the queue.
     const rejected = await this.network(() => this.relayer.precheck(p));

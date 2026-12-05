@@ -493,6 +493,27 @@ describe('data hub: quote, relay, records (e2e)', () => {
         resetLimits(app);
       }
     });
+
+    it('a resent genuine entry never uses up the wallet quota: expired ones fail first, a repeat counts once', async () => {
+      const limits = app.get(DatahubRateLimits);
+      try {
+        Object.assign(limits, { relayWallet: new RateLimiter(1, 3_600_000) });
+        const q = await quote();
+        // Genuine but expired (as every entry on the public ledger is, minutes after its payment).
+        const old = await entryFor(q, { to: Keypair.random().publicKey(), expirationLedger: LATEST - 5 });
+        for (let i = 0; i < 5; i++) {
+          const res = await http.post('/v1/relay').send({ authEntry: old }).expect(400);
+          expect(res.body.error).toBe('invalid_entry');
+        }
+        // Not expired, sent again and again: counted once.
+        const fresh = await entryFor(q, { to: Keypair.random().publicKey() });
+        for (let i = 0; i < 3; i++) await http.post('/v1/relay').send({ authEntry: fresh }).expect(200);
+        // A second distinct entry is over the quota of 1.
+        await http.post('/v1/relay').send({ authEntry: await entryFor(q, { to: Keypair.random().publicKey() }) }).expect(429, { error: 'rate_limited' });
+      } finally {
+        resetLimits(app);
+      }
+    });
   });
 
   describe('fleet (D-026): membership, one payment per press, reception', () => {
