@@ -170,7 +170,9 @@ describe.skipIf(!LIVE)('data hub relay on testnet (live)', () => {
 
   it('pays a quote through the relay, then rejects over-limit and foreign-payee payments', async () => {
     const http = request(app.getHttpServer());
-    const q = (await http.post('/v1/data/quote').send({ wallet, kind: 'telemetry', bytes: 12 }).expect(200)).body;
+    const issuedAt = Date.now();
+    const quoteSig = Buffer.from(p256Sign(device.privateKey, Buffer.from(`stebritra/quote/v1:${wallet}:telemetry:12:${issuedAt}`, 'utf8'))).toString('hex');
+    const q = (await http.post('/v1/data/quote').send({ wallet, kind: 'telemetry', bytes: 12, issuedAt, signature: quoteSig }).expect(200)).body;
     const record = { ttnDeviceId: 'live-test', counter: 1, lat: 0, lon: 0, fix: false, receivedAt: new Date().toISOString() };
     const paid = await http.post('/v1/relay').send({ authEntry: await deviceEntry(q.payTo, BigInt(q.amount)), invoiceId: q.invoiceId, record });
     expect(paid.status, JSON.stringify(paid.body)).toBe(200);

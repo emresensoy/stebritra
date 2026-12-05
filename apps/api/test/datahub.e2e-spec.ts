@@ -69,14 +69,21 @@ const baseEnv = (): Env => ({
 
 const record = (counter: number) => ({ ttnDeviceId: TTN, counter, lat: 38.423456, lon: 27.142987, fix: true, receivedAt: '2026-12-04T12:00:00.000Z' });
 
+let lastIssued = 0;
+/** A quote request signed like the gateway does (D-027); `issuedAt` strictly increases. */
+function quoteReq(wallet = WALLET, key = DEVICE.privateKey, issuedAt = (lastIssued = Math.max(Date.now(), lastIssued + 1))) {
+  const signature = Buffer.from(p256Sign(key, Buffer.from(`stebritra/quote/v1:${wallet}:telemetry:12:${issuedAt}`, 'utf8'))).toString('hex');
+  return { wallet, kind: 'telemetry', bytes: 12, issuedAt, signature };
+}
+
 describe('data hub: quote, relay, records (e2e)', () => {
   let app: NestExpressApplication;
   let prisma: PrismaService;
   let fake: FakeRpc;
   let http: ReturnType<typeof request>;
 
-  async function quote(wallet = WALLET) {
-    const res = await http.post('/v1/data/quote').send({ wallet, kind: 'telemetry', bytes: 12 }).expect(200);
+  async function quote(wallet = WALLET, key = DEVICE.privateKey) {
+    const res = await http.post('/v1/data/quote').send(quoteReq(wallet, key)).expect(200);
     return res.body as { invoiceId: string; payTo: string; token: string; amount: string; expiresAt: string };
   }
   const entryFor = (q: { payTo: string; amount: string }, extra: Partial<Parameters<typeof makeEntry>[0]> = {}) =>
@@ -113,10 +120,23 @@ describe('data hub: quote, relay, records (e2e)', () => {
     });
 
     it('answers 404 unknown_wallet and 400 on a bad body', async () => {
-      const res = await http.post('/v1/data/quote').send({ wallet: OTHER_WALLET, kind: 'telemetry', bytes: 12 }).expect(404);
+      const res = await http.post('/v1/data/quote').send(quoteReq(OTHER_WALLET)).expect(404);
       expect(res.body).toEqual({ error: 'unknown_wallet' });
-      await http.post('/v1/data/quote').send({ wallet: DATAHUB, kind: 'telemetry', bytes: 12 }).expect(400);
-      await http.post('/v1/data/quote').send({ wallet: WALLET, kind: 'Bad Kind', bytes: 12 }).expect(400);
+      await http.post('/v1/data/quote').send(quoteReq(DATAHUB)).expect(400);
+      await http.post('/v1/data/quote').send({ ...quoteReq(), kind: 'Bad Kind' }).expect(400);
+      await http.post('/v1/data/quote').send({ wallet: WALLET, kind: 'telemetry', bytes: 12 }).expect(400); // unsigned
+    });
+
+    it('opens an invoice only for a fresh request signed by the device (D-027)', async () => {
+      const stranger = newP256Key().privateKey;
+      expect((await http.post('/v1/data/quote').send(quoteReq(WALLET, stranger)).expect(400)).body).toEqual({ error: 'bad_signature' });
+      const tampered = { ...quoteReq(), bytes: 13 };
+      expect((await http.post('/v1/data/quote').send(tampered).expect(400)).body).toEqual({ error: 'bad_signature' });
+      const old = quoteReq(WALLET, DEVICE.privateKey, Date.now() - 61_000);
+      expect((await http.post('/v1/data/quote').send(old).expect(400)).body.error).toBe('invalid_quote');
+      const once = quoteReq();
+      await http.post('/v1/data/quote').send(once).expect(200);
+      expect((await http.post('/v1/data/quote').send(once).expect(409)).body).toEqual({ error: 'quote_replayed' });
     });
   });
 
@@ -489,7 +509,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
       try {
         Object.assign(limits, { quote: new RateLimiter(1, 60_000), relay: new RateLimiter(0, 60_000), data: new RateLimiter(0, 60_000) });
         const q = await quote();
-        const res = await http.post('/v1/data/quote').send({ wallet: WALLET, kind: 'telemetry', bytes: 12 }).expect(429);
+        const res = await http.post('/v1/data/quote').send(quoteReq()).expect(429);
         expect(res.body).toEqual({ error: 'rate_limited' });
         await http.post('/v1/relay').send({ authEntry: 'x' }).expect(429);
         await http.get('/v1/data').query({ wallet: WALLET }).expect(429);
@@ -542,7 +562,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
     });
 
     async function pay(wallet: string, key: typeof DEVICE.privateKey, rec: object, expect: number) {
-      const q = await quote(wallet);
+      const q = await quote(wallet, key);
       const authEntry = await makeEntry({ wallet, to: q.payTo, amount: BigInt(q.amount), expirationLedger: LATEST + 60, p256Key: key });
       return http.post('/v1/relay').send({ authEntry, invoiceId: q.invoiceId, record: rec }).expect(expect);
     }
@@ -709,20 +729,25 @@ describe('data hub: quote, relay, records (e2e)', () => {
 
   it('keeps at most MAX_OPEN_INVOICES open invoices per wallet (oldest expire)', async () => {
     const wallet = randomContractId();
-    await prisma.device.create({ data: { walletId: wallet, ttnDeviceIds: ['cap-test'], publicKey: '04' + 'cd'.repeat(64), name: 'cap' } });
+    const capKey = newP256Key();
+    await prisma.device.create({ data: { walletId: wallet, ttnDeviceIds: ['cap-test'], publicKey: capKey.publicKeySec1.toString('hex'), name: 'cap' } });
     const ids: string[] = [];
-    for (let i = 0; i < MAX_OPEN_INVOICES + 3; i++) ids.push((await quote(wallet)).invoiceId);
+    for (let i = 0; i < MAX_OPEN_INVOICES + 3; i++) ids.push((await quote(wallet, capKey.privateKey)).invoiceId);
     expect(await prisma.invoice.count({ where: { walletId: wallet, status: 'open' } })).toBe(MAX_OPEN_INVOICES);
     const oldest = await prisma.invoice.findMany({ where: { id: { in: ids.slice(0, 3) } } });
     expect(oldest.map((i) => i.status)).toEqual(['expired', 'expired', 'expired']);
     await expect(prisma.invoice.findUniqueOrThrow({ where: { id: ids.at(-1)! } })).resolves.toMatchObject({ status: 'open' });
+    // Unpaid invoices that expired more than a day ago are deleted by the next quote.
+    await prisma.invoice.updateMany({ where: { id: { in: ids.slice(0, 3) } }, data: { expiresAt: new Date(Date.now() - 25 * 3600_000) } });
+    await quote(wallet, capKey.privateKey);
+    await expect(prisma.invoice.count({ where: { id: { in: ids.slice(0, 3) } } })).resolves.toBe(0);
   });
 
   it('answers 503 relay_disabled without RELAYER_SECRET (quotes still work)', async () => {
     const other = await makeApp({ ...baseEnv(), RELAYER_SECRET: undefined }, fakeRpc());
     try {
       const h = request(other.getHttpServer());
-      await h.post('/v1/data/quote').send({ wallet: WALLET, kind: 'telemetry', bytes: 12 }).expect(200);
+      await h.post('/v1/data/quote').send(quoteReq()).expect(200);
       const res = await h.post('/v1/relay').send({ authEntry: 'AAAA' }).expect(503);
       expect(res.body).toEqual({ error: 'relay_disabled' });
     } finally {

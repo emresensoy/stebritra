@@ -6,7 +6,7 @@ import { DevicesService } from '../devices/devices.service.js';
 import { Prisma, type Invoice } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { networkPassphrase } from '../stellar/soroban.js';
-import { checkExpiration, InvalidEntryError, parseAuthEntry, verifyEntrySignature, type ValidEntry } from './entry-validation.js';
+import { checkExpiration, InvalidEntryError, parseAuthEntry, verifyDeviceSignature, verifyEntrySignature, type ValidEntry } from './entry-validation.js';
 import { checkInvoiceForPayment, INVOICE_TTL_MS, resolvePending, SETTLEABLE, type InvoiceCheck } from './invoice-state.js';
 import { DatahubRateLimits } from './rate-limits.js';
 import { RelayAttemptsService } from './relay-attempts.js';
@@ -15,11 +15,31 @@ import type { RelayReason } from './results.js';
 
 /** At most this many open invoices per wallet; creating one more expires the oldest. */
 export const MAX_OPEN_INVOICES = 20;
+/** Unpaid invoices are deleted this long after they expired. */
+export const UNPAID_INVOICE_RETENTION_MS = 24 * 3600_000;
+/** A signed quote request must be this close to the service clock. */
+export const QUOTE_SKEW_MS = 60_000;
+export const QUOTE_PREFIX = 'stebritra/quote/v1:';
+
+/**
+ * What the device signs to ask for a quote (D-027): the UTF-8 bytes
+ * `"stebritra/quote/v1:" + wallet + ":" + kind + ":" + bytes + ":" + issuedAt` (integers in decimal,
+ * `issuedAt` in Unix ms; the digest is their SHA-256). Domain separated from Soroban payloads like
+ * the declined report. Only the device can open invoices for its wallet, so nobody else can push
+ * its open invoices out (MAX_OPEN_INVOICES).
+ */
+export function quotePreimage(wallet: string, kind: string, bytes: number, issuedAt: number): Buffer {
+  return Buffer.from(`${QUOTE_PREFIX}${wallet}:${kind}:${bytes}:${issuedAt}`, 'utf8');
+}
 
 export interface QuoteInput {
   wallet: string;
   kind: string;
   bytes: number;
+  /** Unix ms when the device signed the request. */
+  issuedAt: number;
+  /** Hex of the device's 64-byte signature over `quotePreimage`. */
+  signature: string;
 }
 
 /** One gateway's reception of the uplink (TTN rx_metadata), as the paying gateway saw it. */
@@ -115,8 +135,21 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
 
   async quote(q: QuoteInput) {
     const payTo = this.requirePayTo();
-    if (!(await this.devices.findByWallet(q.wallet))) throw httpError(HttpStatus.NOT_FOUND, 'unknown_wallet');
+    const device = await this.devices.findByWallet(q.wallet);
+    if (!device) throw httpError(HttpStatus.NOT_FOUND, 'unknown_wallet');
+    if (Math.abs(Date.now() - q.issuedAt) > QUOTE_SKEW_MS) {
+      throw httpError(HttpStatus.BAD_REQUEST, 'invalid_quote', { detail: `issuedAt is more than ${QUOTE_SKEW_MS / 1000} s from the service clock` });
+    }
+    if (!verifyDeviceSignature(device.publicKey, quotePreimage(q.wallet, q.kind, q.bytes, q.issuedAt), Buffer.from(q.signature, 'hex'))) {
+      throw httpError(HttpStatus.BAD_REQUEST, 'bad_signature');
+    }
+    // One invoice per signed request: a resent request opens nothing.
+    if (!this.limits.useQuoteRequest(q.wallet, q.issuedAt)) throw httpError(HttpStatus.CONFLICT, 'quote_replayed');
     await this.capOpenInvoices(q.wallet);
+    // Invoices that were never paid are kept a day (for the owner's activity), then deleted.
+    await this.prisma.invoice.deleteMany({
+      where: { walletId: q.wallet, status: { in: ['open', 'expired'] }, txHash: null, expiresAt: { lt: new Date(Date.now() - UNPAID_INVOICE_RETENTION_MS) } },
+    });
     const inv = await this.prisma.invoice.create({
       data: {
         walletId: q.wallet,

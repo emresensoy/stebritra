@@ -35,6 +35,8 @@ const EnvSchema = z.object({
 
   // Stellar (testnet only).
   STELLAR_RPC_URL: z.url().default("https://soroban-testnet.stellar.org"),
+  /** Token for the SteBriTra RPC relay (`/rpc/testnet`), sent as `X-Stebritra-Rpc`. Never logged. */
+  STELLAR_RPC_TOKEN: z.string().regex(/^[A-Za-z0-9_-]{32,128}$/, "32–128 characters of A–Z a–z 0–9 _ -").optional(),
   NETWORK_PASSPHRASE: z.string().default("Test SDF Network ; September 2015"),
   WALLET_ID: contractId,
   USDC_SAC: contractId,
@@ -121,4 +123,9 @@ function idList(name: string, list: string): string[] {
   }
   if (new Set(ids).size !== ids.length) throw new Error(`invalid configuration: ${name} has a duplicate entry`);
   return ids;
+}
+
+/** Headers for the Stellar RPC: the relay token when one is configured. */
+export function rpcHeaders(cfg: Pick<GatewayConfig, "STELLAR_RPC_TOKEN">): Record<string, string> | undefined {
+  return cfg.STELLAR_RPC_TOKEN ? { "X-Stebritra-Rpc": cfg.STELLAR_RPC_TOKEN } : undefined;
 }

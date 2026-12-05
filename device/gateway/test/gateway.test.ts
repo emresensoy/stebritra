@@ -7,7 +7,7 @@ import { Keypair, scValToNative, StrKey, xdr } from "@stellar/stellar-sdk";
 import { Chain, ChainError, type PreflightOk, type PreflightRejected, type RpcLike } from "../src/chain.ts";
 import { Gateway, type ChainLike, type GatewaySettings, type ServiceLike } from "../src/gateway.ts";
 import { decodeDownlink, Result } from "../src/payload.ts";
-import { declinedDigest, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRequest, type RelayResult } from "../src/service.ts";
+import { declinedDigest, quoteDigest, type QuoteAuth, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRequest, type RelayResult } from "../src/service.ts";
 import { SoftwareSigner, verifyDigest, type Signer } from "../src/signer.ts";
 import { parseUplink, type TtnUplink } from "../src/ttn.ts";
 
@@ -60,6 +60,7 @@ function setup(o: Opts = {}) {
   const reports: DeclinedReport[] = [];
   /** Order of downlink publishes and declined reports. */
   const events: string[] = [];
+  const quoteAuths: QuoteAuth[] = [];
   const real = new Chain({ rpcUrl: "http://x.invalid", networkPassphrase: "Test SDF Network ; September 2015", wallet, token, simSource: attacker, expirationLedgers: 60 }, noRpc);
   const chain: ChainLike = {
     async preflight(to, amount) {
@@ -85,8 +86,9 @@ function setup(o: Opts = {}) {
     },
   };
   const service: ServiceLike = {
-    async quote(w, kind, bytes) {
+    async quote(w, kind, bytes, auth) {
       calls.push(`quote ${w} ${kind} ${bytes}`);
+      quoteAuths.push(auth);
       return o.quote ?? quoteOk();
     },
     async relay(req) {
@@ -118,7 +120,7 @@ function setup(o: Opts = {}) {
     log: o.logLines ? pino({ level: "debug" }, { write: (l: string) => void o.logLines!.push(l) }) : log,
     now: o.now,
   });
-  return { gw, calls, relays, published, publishedTo, signer, reports, events, logLines: o.logLines ?? [] };
+  return { gw, calls, relays, published, publishedTo, signer, reports, events, quoteAuths, logLines: o.logLines ?? [] };
 }
 
 let fcnt = 100;
@@ -155,6 +157,11 @@ test("type 1: quote → preflight → simulate → sign → relay with invoice a
   const s = setup();
   const out = (await s.gw.handle(uplink(T1)))!;
   assert.deepEqual(s.calls, [`quote ${wallet} telemetry 12`, `preflight ${payTo} 500000`, `simulate ${payTo} 500000`, "sign 1060", "relay"]);
+  // The quote request carries the device's signature over quoteDigest (D-027).
+  const qa = s.quoteAuths[0]!;
+  assert.match(qa.signature, /^[0-9a-f]{128}$/);
+  assert.ok(verifyDigest(s.signer.publicKey, quoteDigest(wallet, "telemetry", 12, qa.issuedAt), Buffer.from(qa.signature, "hex")));
+  assert.deepEqual(quoteDigest(wallet, "telemetry", 12, 5), createHash("sha256").update(`stebritra/quote/v1:${wallet}:telemetry:12:5`, "utf8").digest());
   const req = s.relays[0]!;
   assert.equal(req.invoiceId, "inv-1");
   assert.deepEqual(req.record, { ttnDeviceId: "heltec-ab02s", counter: 17, lat: 12.345678, lon: -98.765432, fix: true, receivedAt: "2026-12-04T11:40:54.528Z" });
@@ -222,9 +229,12 @@ function recordingSigner(events: () => string[], declinedFor: Buffer): { signer:
     kind: "software",
     publicKey: inner.publicKey,
     sign: async (d) => {
+      // A quote request signature (D-027) is made just before the call: recognize it by its time.
+      const t = Date.now();
+      const isQuote = Array.from({ length: 50 }, (_, i) => quoteDigest(wallet, "telemetry", 12, t - i)).some((q) => q.equals(Buffer.from(d)));
       const sig = await inner.sign(d);
       await settle(5);
-      events().push(Buffer.from(d).equals(declinedFor) ? "sign-declined" : "sign-payment");
+      if (!isQuote) events().push(Buffer.from(d).equals(declinedFor) ? "sign-declined" : "sign-payment");
       return sig;
     },
   };
@@ -313,7 +323,17 @@ test("declined report: not sent for a press answered by the deadline", async () 
 test("declined report: a failing, throwing or hanging report never changes or delays the downlink", async () => {
   const rejected = { ok: false, result: Result.OverPerTxLimit, reason: "OverPerTxLimit" } as const;
   const expected = { result: Result.OverPerTxLimit, counter: 17, amountMilli: 50, txPrefix: "00000000" };
-  const brokenSigner: Signer = { kind: "chip", publicKey: Buffer.alloc(65), sign: async () => { throw new Error("chip busy"); } };
+  // Fails for the declined report only (the quote request before it is signed fine).
+  const soft = new SoftwareSigner(randomBytes(32));
+  const isDeclined = (d: Uint8Array) => [17, 18].some((c) => declinedDigest("inv-1", c).equals(Buffer.from(d)));
+  const brokenSigner: Signer = {
+    kind: "chip",
+    publicKey: soft.publicKey,
+    sign: async (d) => {
+      if (isDeclined(d)) throw new Error("chip busy");
+      return soft.sign(d);
+    },
+  };
   const variants: [Opts, RegExp | null][] = [
     [{ declined: { ok: false, status: 503, error: "rpc_unavailable" } }, /"status":503,"error":"rpc_unavailable"/],
     [{ declined: async () => { throw new Error("boom"); } }, /"err":"boom".*declined payment report failed/],

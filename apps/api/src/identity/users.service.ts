@@ -27,14 +27,23 @@ export class UsersService {
   ) {}
 
   /** Finds the user for a verified email, creating it on first sign-in. Safe under concurrent calls. */
-  async findOrCreateByEmail(rawEmail: string, method: 'email' | 'google', googleSub?: string): Promise<FoundUser> {
+  async findOrCreateByEmail(
+    rawEmail: string,
+    method: 'email' | 'google',
+    google?: { sub: string; authoritative: boolean },
+  ): Promise<FoundUser> {
     const email = normalizeEmail(rawEmail);
     const existing = await this.prisma.user.findUnique({ where: { email } });
-    if (existing) return { user: existing, created: false };
+    if (existing) return { user: method === 'email' ? await this.dropUnprovenGoogle(existing) : existing, created: false };
     try {
       const user = await this.prisma.$transaction(async (tx) => {
         const u = await tx.user.create({
-          data: { email, displayName: displayNameFromEmail(email), googleSub: googleSub ?? null },
+          data: {
+            email,
+            displayName: displayNameFromEmail(email),
+            googleSub: google?.sub ?? null,
+            googleLinkAuthoritative: google ? google.authoritative : null,
+          },
         });
         await this.audit.record(
           { actorKind: 'user', actorId: u.id, action: 'user.created', entityType: 'user', entityId: u.id, data: { method } },
@@ -65,16 +74,37 @@ export class UsersService {
 
     const email = normalizeEmail(identity.email);
     const byEmail = await this.prisma.user.findUnique({ where: { email } });
-    const found = byEmail ? { user: byEmail, created: false } : await this.findOrCreateByEmail(email, 'google', identity.sub);
+    const found = byEmail
+      ? { user: byEmail, created: false }
+      : await this.findOrCreateByEmail(email, 'google', { sub: identity.sub, authoritative: googleIsAuthoritativeFor(identity) });
     if (found.created || found.user.googleSub === identity.sub) return found;
     if (!googleIsAuthoritativeFor(identity)) throw new GoogleLinkRefusedError();
     return this.link(found.user, identity.sub);
   }
 
+  /**
+   * An email sign-in proves control of the mailbox. A Google account linked while Google was not
+   * authoritative for that address (e.g. a recycled company address, a consumer Google account
+   * made with it) is unlinked, and its sessions end: the mailbox owner wins.
+   */
+  private async dropUnprovenGoogle(user: User): Promise<User> {
+    if (!user.googleSub || user.googleLinkAuthoritative !== false) return user;
+    const res = await this.prisma.user.updateMany({
+      where: { id: user.id, googleSub: user.googleSub, googleLinkAuthoritative: false },
+      data: { googleSub: null, googleLinkAuthoritative: null },
+    });
+    if (res.count === 1) {
+      await this.prisma.session.deleteMany({ where: { userId: user.id } });
+      await this.audit.record({ actorKind: 'user', actorId: user.id, action: 'user.google_unlinked', entityType: 'user', entityId: user.id, data: { reason: 'email_sign_in' } });
+    }
+    return this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+  }
+
   private async link(user: User, sub: string): Promise<FoundUser> {
     if (user.googleSub === sub) return { user, created: false };
     if (user.googleSub) throw new ConflictException({ error: 'google_account_mismatch' });
-    const res = await this.prisma.user.updateMany({ where: { id: user.id, googleSub: null }, data: { googleSub: sub } });
+    // Only reached when Google is authoritative for the email (see findOrCreateForGoogle).
+    const res = await this.prisma.user.updateMany({ where: { id: user.id, googleSub: null }, data: { googleSub: sub, googleLinkAuthoritative: true } });
     const fresh = await this.prisma.user.findUniqueOrThrow({ where: { id: user.id } });
     if (res.count !== 1 && fresh.googleSub !== sub) throw new ConflictException({ error: 'google_account_mismatch' });
     if (res.count === 1) {

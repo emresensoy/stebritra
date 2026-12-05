@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { loadConfig } from "../src/config.ts";
+import { loadConfig, rpcHeaders } from "../src/config.ts";
 
 const base = {
   TTN_API_KEY: "NNSXS.secret-value",
@@ -61,3 +61,9 @@ test("fleet mode comes from the service: the old fleet keys are refused at start
   assert.throws(() => loadConfig({ ...base, FLEET_REFRESH_SEC: "5" }), /FLEET_REFRESH_SEC/);
 });
 
+test("STELLAR_RPC_TOKEN: sent as X-Stebritra-Rpc when set; a malformed one is refused without echoing it", () => {
+  assert.equal(rpcHeaders(loadConfig(base)), undefined);
+  const token = "t0k3n_".repeat(6);
+  assert.deepEqual(rpcHeaders(loadConfig({ ...base, STELLAR_RPC_TOKEN: token })), { "X-Stebritra-Rpc": token });
+  assert.throws(() => loadConfig({ ...base, STELLAR_RPC_TOKEN: "short secret!" }), (e: Error) => /invalid configuration/.test(e.message) && !e.message.includes("short secret"));
+});

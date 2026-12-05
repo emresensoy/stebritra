@@ -17,8 +17,8 @@ import { readFileSync } from "node:fs";
 import { parseArgs, parseEnv } from "node:util";
 import { Keypair, Operation, rpc, TransactionBuilder, type Account, xdr } from "@stellar/stellar-sdk";
 import { Chain } from "../src/chain.ts";
-import { loadConfig } from "../src/config.ts";
-import { ServiceClient, type RelayRecord } from "../src/service.ts";
+import { loadConfig, rpcHeaders } from "../src/config.ts";
+import { quoteDigest, ServiceClient, type RelayRecord } from "../src/service.ts";
 import { SoftwareSigner, type Signer } from "../src/signer.ts";
 
 /** The RPC calls attempt B needs (a subset of rpc.Server). */
@@ -92,7 +92,18 @@ async function signWithClone(deps: CloneDeps, signer: Signer, entry: xdr.Soroban
 async function attemptA(deps: CloneDeps, signer: Signer): Promise<{ report: AttemptReport; payTo?: string; amount?: bigint }> {
   const report: AttemptReport = { id: "A", title: "Pay through the SteBriTra service", steps: [], outcome: "inconclusive", asExpected: false, result: "", reason: "" };
   try {
-    const q = await deps.service.quote(deps.wallet, "telemetry", 12);
+    // Quote requests are signed by the device (D-027); the clone can only sign with its own key.
+    const issuedAt = (deps.now?.() ?? new Date()).getTime();
+    const quoteSig = await signer.sign(quoteDigest(deps.wallet, "telemetry", 12, issuedAt));
+    const q = await deps.service.quote(deps.wallet, "telemetry", 12, { issuedAt, signature: quoteSig.toString("hex") });
+    report.steps.push("POST /v1/data/quote signed with the clone's key");
+    if (!q.ok && q.status === 400 && q.error === "bad_signature") {
+      report.outcome = "rejected";
+      report.asExpected = true;
+      report.result = "HTTP 400 bad_signature";
+      report.reason = "the quote request's signature does not verify against the device key registered for this wallet; no invoice was opened";
+      return { report };
+    }
     if (!q.ok) {
       report.result = "no quote";
       report.reason = `quote failed: HTTP ${q.status} ${q.error}`;
@@ -221,6 +232,7 @@ async function main(): Promise<number> {
   if (!/^Test SDF Network/.test(cfg.NETWORK_PASSPHRASE)) throw new Error("testnet only");
   const chain = new Chain({
     rpcUrl: cfg.STELLAR_RPC_URL,
+    rpcHeaders: rpcHeaders(cfg),
     networkPassphrase: cfg.NETWORK_PASSPHRASE,
     wallet: cfg.WALLET_ID,
     token: cfg.USDC_SAC,
@@ -236,7 +248,7 @@ async function main(): Promise<number> {
     expirationLedgers: cfg.AUTH_EXPIRATION_LEDGERS,
     chain,
     service: new ServiceClient({ baseUrl: cfg.SERVICE_URL, timeoutMs: cfg.SERVICE_TIMEOUT_MS, relayTimeoutMs: cfg.RELAY_TIMEOUT_MS }),
-    feeRpc: new rpc.Server(cfg.STELLAR_RPC_URL, { allowHttp: cfg.STELLAR_RPC_URL.startsWith("http://"), timeout: cfg.RPC_TIMEOUT_MS }),
+    feeRpc: new rpc.Server(cfg.STELLAR_RPC_URL, { allowHttp: cfg.STELLAR_RPC_URL.startsWith("http://"), timeout: cfg.RPC_TIMEOUT_MS, headers: rpcHeaders(cfg) }),
     fund: friendbot,
   });
   console.log(values.json ? JSON.stringify(report, null, 2) : formatReport(report));

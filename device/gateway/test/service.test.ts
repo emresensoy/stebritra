@@ -23,11 +23,13 @@ function fakeFetch(status: number, body: unknown, seen: Seen[] = []): FetchFn {
 }
 const client = (f: FetchFn) => new ServiceClient({ baseUrl: "https://svc.test/api/", timeoutMs: 200, relayTimeoutMs: 200, fetch: f });
 
+const QA = { issuedAt: 1_800_000_000_000, signature: "ab".repeat(64) };
+
 test("quote: request shape and typed response", async () => {
   const seen: Seen[] = [];
   const expiresAt = new Date(Date.now() + 300_000).toISOString();
-  const r = await client(fakeFetch(200, { invoiceId: "inv-1", payTo, token, amount: "500000", expiresAt }, seen)).quote(wallet, "telemetry", 12);
-  assert.deepEqual(seen, [{ url: "https://svc.test/api/v1/data/quote", method: "POST", body: { wallet, kind: "telemetry", bytes: 12 } }]);
+  const r = await client(fakeFetch(200, { invoiceId: "inv-1", payTo, token, amount: "500000", expiresAt }, seen)).quote(wallet, "telemetry", 12, QA);
+  assert.deepEqual(seen, [{ url: "https://svc.test/api/v1/data/quote", method: "POST", body: { wallet, kind: "telemetry", bytes: 12, ...QA } }]);
   assert.ok(r.ok);
   if (!r.ok) return;
   assert.equal(r.quote.amount, 500_000n);
@@ -36,19 +38,19 @@ test("quote: request shape and typed response", async () => {
 });
 
 test("quote: errors", async () => {
-  assert.deepEqual(await client(fakeFetch(404, { error: "unknown_wallet" })).quote(wallet, "telemetry", 12), { ok: false, status: 404, error: "unknown_wallet" });
-  assert.deepEqual(await client(fakeFetch(429, { error: "rate_limited" })).quote(wallet, "telemetry", 12), { ok: false, status: 429, error: "rate_limited" });
-  assert.deepEqual(await client(fakeFetch(500, "oops")).quote(wallet, "telemetry", 12), { ok: false, status: 500, error: "http_500" });
-  assert.deepEqual(await client(fakeFetch(200, { invoiceId: "x", payTo: "nope", token, amount: "1", expiresAt: new Date().toISOString() })).quote(wallet, "telemetry", 12), { ok: false, status: 200, error: "bad_quote" });
-  assert.deepEqual(await client(fakeFetch(200, { invoiceId: "x", payTo, token, amount: "-1", expiresAt: new Date().toISOString() })).quote(wallet, "telemetry", 12), { ok: false, status: 200, error: "bad_quote" });
+  assert.deepEqual(await client(fakeFetch(404, { error: "unknown_wallet" })).quote(wallet, "telemetry", 12, QA), { ok: false, status: 404, error: "unknown_wallet" });
+  assert.deepEqual(await client(fakeFetch(429, { error: "rate_limited" })).quote(wallet, "telemetry", 12, QA), { ok: false, status: 429, error: "rate_limited" });
+  assert.deepEqual(await client(fakeFetch(500, "oops")).quote(wallet, "telemetry", 12, QA), { ok: false, status: 500, error: "http_500" });
+  assert.deepEqual(await client(fakeFetch(200, { invoiceId: "x", payTo: "nope", token, amount: "1", expiresAt: new Date().toISOString() })).quote(wallet, "telemetry", 12, QA), { ok: false, status: 200, error: "bad_quote" });
+  assert.deepEqual(await client(fakeFetch(200, { invoiceId: "x", payTo, token, amount: "-1", expiresAt: new Date().toISOString() })).quote(wallet, "telemetry", 12, QA), { ok: false, status: 200, error: "bad_quote" });
   const refused = (async () => { throw new TypeError("fetch failed"); }) as unknown as FetchFn;
-  assert.deepEqual(await client(refused).quote(wallet, "telemetry", 12), { ok: false, status: 0, error: "network" });
+  assert.deepEqual(await client(refused).quote(wallet, "telemetry", 12, QA), { ok: false, status: 0, error: "network" });
 });
 
 test("quote: timeout", async () => {
   const slow = ((_u: unknown, init?: RequestInit) =>
     new Promise((_r, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as unknown as FetchFn;
-  assert.deepEqual(await client(slow).quote(wallet, "telemetry", 12), { ok: false, status: 0, error: "timeout" });
+  assert.deepEqual(await client(slow).quote(wallet, "telemetry", 12, QA), { ok: false, status: 0, error: "timeout" });
 });
 
 test("relay: request shape and paid result", async () => {

@@ -27,6 +27,10 @@ model User {
   displayName String
   role        UserRole  @default(user)
   googleSub   String?   @unique
+  /// Whether Google was authoritative for `email` when `googleSub` was set (Gmail, or Workspace with
+  /// a matching `hd`). False: an email sign-in (proof of the mailbox) unlinks that Google account.
+  /// Null: linked before this was recorded.
+  googleLinkAuthoritative Boolean?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
   disabledAt  DateTime?

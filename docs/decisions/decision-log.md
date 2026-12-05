@@ -108,3 +108,27 @@ that could not be reached (a dropped tunnel) blocked the change.
 - The paying gateway sends the uplink's receivers with the record (`reception`). The owner panel shows
   them under each payment: fleet gateways by wallet name with RSSI, the payer marked, other gateways
   only counted (their TTN ids are not published).
+
+## D-027 Device-signed quotes and security review fixes (2026-12-05)
+
+The owner asked for the site to be tested against every kind of attack, then for all open items to
+be fixed. A code review (sign-in, payments, cash-out, web and hosting) and harmless live checks
+found no critical or high issue. Decisions:
+- **Quotes are signed by the device.** Wallet ids are public, so anonymous quotes could expire a
+  wallet's open invoices (at most 20) between the gateway's quote and its relay. The quote request
+  now carries `issuedAt` and the device's signature (`stebritra/quote/v1:…`, see
+  `docs/protocol/gateway-api.md` §1), checked within 60 s and used once. The clone attempt script
+  now stops at the quote (400 `bad_signature`).
+- Unpaid invoices are deleted a day after they expired.
+- Without an invoice the relay only answers refusals; a payment the wallet would allow is not
+  sponsored (400 `invoice_required`). A resent entry's refusal is recorded once.
+- The RPC relay `/rpc/testnet` needs the gateway header `X-Stebritra-Rpc` (a shared token in
+  `/root/secrets/stebritra/rpc-relay.env` and the gateways' env, `STELLAR_RPC_TOKEN`).
+- Sign-in: the confirm page shows the full email; a global cap on sign-in mail; an email sign-in
+  unlinks a Google account that was linked while Google was not authoritative for the address
+  (`User.googleLinkAuthoritative = false`) and ends its sessions.
+- Cash-out: domain line and single use for the sign-in challenge, order amount = accepted quote,
+  payment validity at most 24 h, no payment for an order Gaian ended.
+- Hosting: HSTS, `frame-ancestors 'none'`, nosniff, no version banners; services see only this
+  project under /home.
+

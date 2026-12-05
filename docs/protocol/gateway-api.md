@@ -32,9 +32,20 @@ Rate limits (per API process):
 
 Request:
 ```json
-{ "wallet": "C…", "kind": "telemetry", "bytes": 12 }
+{ "wallet": "C…", "kind": "telemetry", "bytes": 12, "issuedAt": 1796500000000, "signature": "hex, 64 bytes" }
 ```
 `kind`: lower case letters, digits and `_`, at most 32 characters. `bytes`: integer 0–65536.
+
+The request is signed by the device (D-027), with the same key and format as payments (P-256: raw
+r‖s, low S; Ed25519). The signed digest is SHA-256 of the UTF-8 bytes
+`"stebritra/quote/v1:" + wallet + ":" + kind + ":" + bytes + ":" + issuedAt` (integers in decimal,
+`issuedAt` in Unix milliseconds). Like the declined report, this preimage starts with ASCII text, so
+it can never be a Soroban authorization payload. Checks:
+- `issuedAt` within 60 s of the service clock (400 `invalid_quote`);
+- the signature verifies against the wallet's registered device key (400 `bad_signature`);
+- each signed request opens one invoice (409 `quote_replayed` when sent again).
+
+Only the device can open invoices for its wallet, so nobody else can push its open invoices out.
 
 Response 200:
 ```json
@@ -47,6 +58,7 @@ Response 200:
 }
 ```
 A wallet has at most 20 open invoices. A new quote expires the oldest open ones.
+Unpaid invoices are deleted a day after they expired (by the wallet's next quote).
 
 Errors:
 - 400 (malformed body);

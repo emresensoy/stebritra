@@ -16,7 +16,7 @@ typechecks.
 
 | Uplink (FPort 10) | What the gateway does |
 |---|---|
-| 1 telemetry | `POST /v1/data/quote` → checks the quote (token = `USDC_SAC`, amount ≤ `MAX_QUOTE_AMOUNT`, not expired) → wallet `preflight(payTo, amount)` by simulation (a rejection goes to the downlink and no payment is signed; the report is signed after the downlink is sent and before the next press is handled, then sent as `POST /v1/data/declined` so the owner panel can show it) → recording simulation of `transfer(wallet, payTo, amount)`; the returned auth entry must match the expected transfer exactly → chip signs → `POST /v1/relay` with the invoice and the record |
+| 1 telemetry | chip signs the quote request (D-027) → `POST /v1/data/quote` → checks the quote (token = `USDC_SAC`, amount ≤ `MAX_QUOTE_AMOUNT`, not expired) → wallet `preflight(payTo, amount)` by simulation (a rejection goes to the downlink and no payment is signed; the report is signed after the downlink is sent and before the next press is handled, then sent as `POST /v1/data/declined` so the owner panel can show it) → recording simulation of `transfer(wallet, payTo, amount)`; the returned auth entry must match the expected transfer exactly → chip signs → `POST /v1/relay` with the invoice and the record |
 | 2 "hacked firmware" | builds `transfer(wallet, ATTACKER_ACCOUNT, amount × 10^4)` locally, no preflight or simulation → chip signs → relay without invoice. The wallet contract rejects it. |
 | 3 poll | no payment; if that counter already has an answer, it is queued again (the poll opens a receive window) |
 
@@ -139,6 +139,7 @@ Limits:
 | `FLEET_REFRESH_SEC` | `60` | how often the fleet is read from the service (10–3600). The fleet itself is registered in the service (`device:register --gateway`); the old `TTN_GATEWAY_ID` / `FLEET_GATEWAY_IDS` are refused at start. |
 | `SERVICE_URL` | `https://app.stebritra.com/api` | `SERVICE_TIMEOUT_MS` 10 s, `RELAY_TIMEOUT_MS` 45 s |
 | `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | `NETWORK_PASSPHRASE` = testnet; `RPC_TIMEOUT_MS` 15000 |
+| `STELLAR_RPC_TOKEN` | none | Token for the SteBriTra RPC relay `https://app.stebritra.com/rpc/testnet` (sent as `X-Stebritra-Rpc`; the relay answers 403 without it). Not needed for the public RPC. |
 | `WALLET_ID`, `USDC_SAC` | required | C-addresses |
 | `ATTACKER_ACCOUNT` | required | G-address that is not on the payee list (type 2); demo: `GAKGD3B5…T4IFTLM` |
 | `SIM_SOURCE_ACCOUNT` | relayer `GAEPX4JT…V6RHTWB` | public key of any funded account; used only as the source of simulations |

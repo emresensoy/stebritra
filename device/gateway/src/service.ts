@@ -67,6 +67,25 @@ export function declinedDigest(invoiceId: string, counter: number): Buffer {
   return createHash("sha256").update(`${DECLINED_PREFIX}${invoiceId}:${counter}`, "utf8").digest();
 }
 
+export const QUOTE_PREFIX = "stebritra/quote/v1:";
+
+/**
+ * Digest the device signs to ask for a quote (D-027): SHA-256 of the UTF-8 bytes
+ * `"stebritra/quote/v1:" + wallet + ":" + kind + ":" + bytes + ":" + issuedAt` (integers in
+ * decimal, `issuedAt` in Unix milliseconds). Only the device can open invoices for its wallet, so
+ * nobody else can push its open invoices out. Domain separated from payments as `declinedDigest`.
+ */
+export function quoteDigest(wallet: string, kind: string, bytes: number, issuedAt: number): Buffer {
+  return createHash("sha256").update(`${QUOTE_PREFIX}${wallet}:${kind}:${bytes}:${issuedAt}`, "utf8").digest();
+}
+
+/** The device's proof for a quote request: when it was made and the signature over `quoteDigest`. */
+export interface QuoteAuth {
+  issuedAt: number;
+  /** Hex of the 64-byte signature. */
+  signature: string;
+}
+
 const QuoteBody = z.object({
   invoiceId: z.string().min(1).max(128),
   payTo: z.string().refine((s) => StrKey.isValidEd25519PublicKey(s) || StrKey.isValidContract(s), "payTo must be a G… or C… address"),
@@ -166,8 +185,8 @@ export class ServiceClient {
     return p.data;
   }
 
-  async quote(wallet: string, kind: "telemetry", bytes: number): Promise<QuoteResult> {
-    const r = await this.#post("/v1/data/quote", { wallet, kind, bytes }, this.#opts.timeoutMs);
+  async quote(wallet: string, kind: "telemetry", bytes: number, auth: QuoteAuth): Promise<QuoteResult> {
+    const r = await this.#post("/v1/data/quote", { wallet, kind, bytes, ...auth }, this.#opts.timeoutMs);
     if (r.fail) return { ok: false, status: 0, error: r.error };
     if (r.status !== 200 && r.status !== 201) return { ok: false, status: r.status, error: ServiceClient.errorOf(r.json, r.status) };
     const p = QuoteBody.safeParse(r.json);

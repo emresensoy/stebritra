@@ -4,7 +4,7 @@ import { setDefaultAutoSelectFamilyAttemptTimeout } from "node:net";
 import { parseArgs } from "node:util";
 import pino, { type Logger } from "pino";
 import { Chain } from "./chain.ts";
-import { loadConfig, type GatewayConfig } from "./config.ts";
+import { loadConfig, rpcHeaders, type GatewayConfig } from "./config.ts";
 import { FleetSource } from "./fleet.ts";
 import { Gateway } from "./gateway.ts";
 import { ServiceClient } from "./service.ts";
@@ -57,6 +57,7 @@ async function main(): Promise<void> {
     simSource: cfg.simSource,
     expirationLedgers: cfg.AUTH_EXPIRATION_LEDGERS,
     rpcTimeoutMs: cfg.RPC_TIMEOUT_MS,
+    rpcHeaders: rpcHeaders(cfg),
   });
 
   await startupChecks({ chain, signer, devicePublicKey: cfg.DEVICE_PUBLIC_KEY, attacker: cfg.ATTACKER_ACCOUNT, wallet: cfg.WALLET_ID, log });

@@ -14,6 +14,7 @@ import { AuthRateLimits } from '../src/identity/auth.service.js';
 import { GOOGLE_OIDC_DEPS, pkceChallenge } from '../src/identity/google-oidc.js';
 import { IdentityModule } from '../src/identity/identity.module.js';
 import { OutboxSender } from '../src/notifications/outbox-sender.js';
+import { UsersService } from '../src/identity/users.service.js';
 import { PrismaService } from '../src/prisma/prisma.service.js';
 
 // Runs against a dedicated test database (checked in setup-e2e.ts); it truncates identity tables.
@@ -539,7 +540,18 @@ describe('Google sign-in (e2e, mocked token endpoint and JWKS)', () => {
     const res = await callback({ sub: 'g-sub-new', email: 'NewG@example.com' });
     expect(res.headers.location).toBe(`${APP}/panel`);
     const u = await prisma.user.findUniqueOrThrow({ where: { email: 'newg@example.com' } });
-    expect(u).toMatchObject({ googleSub: 'g-sub-new', displayName: 'newg' });
+    expect(u).toMatchObject({ googleSub: 'g-sub-new', displayName: 'newg', googleLinkAuthoritative: false });
+  });
+
+  it('an email sign-in unlinks a Google account that was not authoritative for the address, and ends its sessions', async () => {
+    const before = await prisma.user.findUniqueOrThrow({ where: { email: 'newg@example.com' } });
+    expect(await prisma.session.count({ where: { userId: before.id } })).toBeGreaterThan(0);
+    const { user } = await app.get(UsersService).findOrCreateByEmail('newg@example.com', 'email');
+    expect(user).toMatchObject({ id: before.id, googleSub: null, googleLinkAuthoritative: null });
+    expect(await prisma.session.count({ where: { userId: before.id } })).toBe(0);
+    // A Gmail link (authoritative) stays.
+    const gmail = await app.get(UsersService).findOrCreateByEmail('gl@gmail.com', 'email');
+    expect(gmail.user.googleSub).toBe('g-sub-1');
   });
 
   it.each([

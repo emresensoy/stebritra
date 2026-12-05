@@ -30,6 +30,25 @@ export class DatahubRateLimits {
    * quota, or a stranger could lock a wallet out (pentest 2026-12-05). Only the device can make new
    * entries, so only the device can spend the quota.
    */
+  /** `wallet|issuedAt` of each signed quote request already used → when (oldest first). */
+  private readonly usedQuotes = new Map<string, number>();
+
+  /**
+   * Marks a signed quote request used; false if it was used before. Requests older than twice the
+   * clock skew are refused by their time already, so they are forgotten after that.
+   */
+  useQuoteRequest(wallet: string, issuedAt: number, now = Date.now()): boolean {
+    for (const [k, at] of this.usedQuotes) {
+      if (at > now - 2 * 60_000) break;
+      this.usedQuotes.delete(k);
+    }
+    const key = `${wallet}|${issuedAt}`;
+    if (this.usedQuotes.has(key)) return false;
+    this.usedQuotes.set(key, now);
+    while (this.usedQuotes.size > this.maxCountedEntries) this.usedQuotes.delete(this.usedQuotes.keys().next().value!);
+    return true;
+  }
+
   /** True if this entry was already counted in the window (a resend: the device's or anyone's). */
   isCountedEntry(wallet: string, entryHash: string, now = Date.now()): boolean {
     const at = this.countedEntries.get(`${wallet}|${entryHash}`);

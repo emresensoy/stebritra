@@ -16,6 +16,8 @@ const QuoteBody = z.object({
   wallet: WalletId,
   kind: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/),
   bytes: z.number().int().min(0).max(65_536),
+  issuedAt: z.number().int().min(0).max(1e14),
+  signature: z.string().regex(/^[0-9a-fA-F]{128}$/),
 });
 
 const RecordBody = z.object({

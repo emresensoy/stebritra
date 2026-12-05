@@ -16,7 +16,7 @@ import {
   type ResultCode,
   type TelemetryUplink,
 } from "./payload.ts";
-import { declinedDigest, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRecord, type RelayRequest, type RelayResult } from "./service.ts";
+import { declinedDigest, quoteDigest, type QuoteAuth, type DeclinedReport, type DeclinedResult, type QuoteResult, type RelayRecord, type RelayRequest, type RelayResult } from "./service.ts";
 import { SerialQueue, type Signer } from "./signer.ts";
 import type { TtnUplink } from "./ttn.ts";
 
@@ -29,7 +29,7 @@ export interface ChainLike {
 }
 
 export interface ServiceLike {
-  quote(wallet: string, kind: "telemetry", bytes: number): Promise<QuoteResult>;
+  quote(wallet: string, kind: "telemetry", bytes: number, auth: QuoteAuth): Promise<QuoteResult>;
   relay(req: RelayRequest): Promise<RelayResult>;
   declined(report: DeclinedReport): Promise<DeclinedResult>;
 }
@@ -383,7 +383,10 @@ export class Gateway {
     const s = this.#d.settings;
     const log = this.#d.log;
     try {
-      const q = await this.#d.service.quote(s.wallet, "telemetry", TELEMETRY_BYTES);
+      // The quote request is signed by the device (D-027): only it can open invoices for the wallet.
+      const issuedAt = this.#now();
+      const quoteSig = await this.#d.signer.sign(quoteDigest(s.wallet, "telemetry", TELEMETRY_BYTES, issuedAt));
+      const q = await this.#d.service.quote(s.wallet, "telemetry", TELEMETRY_BYTES, { issuedAt, signature: quoteSig.toString("hex") });
       if (!q.ok) {
         log.warn({ counter: msg.counter, status: q.status, error: q.error }, "quote failed");
         return this.#outcome(up.deviceId, 1, msg.counter, Result.Error, 0, `quote_${q.error}`);

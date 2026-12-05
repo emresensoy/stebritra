@@ -170,6 +170,16 @@ test("rejections for another reason, and undecided answers, do not count", async
   assert.equal(limited.attempts[1]!.asExpected, true);
 });
 
+test("a quote request signed by the clone is refused: A is rejected as expected, B still runs", async () => {
+  const s = setup({ quote: { ok: false, status: 400, error: "bad_signature" } });
+  const r = await runCloneAttempt(s.deps);
+  const a = r.attempts.find((x) => x.id === "A")!;
+  assert.equal(a.outcome, "rejected");
+  assert.equal(a.asExpected, true);
+  assert.equal(a.result, "HTTP 400 bad_signature");
+  assert.ok(r.attempts.some((x) => x.id === "B"));
+});
+
 test("without a quote, A is inconclusive and B still runs (payee = the clone's own account)", async () => {
   const s = setup({ quote: { ok: false, status: 429, error: "rate_limited" } });
   const r = await runCloneAttempt(s.deps);

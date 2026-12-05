@@ -35,6 +35,8 @@ export interface ChainConfig {
   expirationLedgers: number;
   /** Per-request RPC timeout (default 15 s). */
   rpcTimeoutMs?: number;
+  /** Extra headers for every RPC request (the relay token). */
+  rpcHeaders?: Record<string, string>;
 }
 
 /** Largest believable ledger advance: 1000 + one ledger per 4 s elapsed (ledgers close every ~5 s). */
@@ -112,7 +114,7 @@ export class Chain {
   constructor(cfg: ChainConfig, server?: RpcLike, now: () => number = Date.now) {
     this.cfg = cfg;
     this.#now = now;
-    this.#rpc = server ?? new rpc.Server(cfg.rpcUrl, { allowHttp: cfg.rpcUrl.startsWith("http://"), timeout: cfg.rpcTimeoutMs ?? 15_000 });
+    this.#rpc = server ?? new rpc.Server(cfg.rpcUrl, { allowHttp: cfg.rpcUrl.startsWith("http://"), timeout: cfg.rpcTimeoutMs ?? 15_000, headers: cfg.rpcHeaders });
   }
 
   #tx(op: xdr.Operation) {
