@@ -53,3 +53,5 @@ never holds the device wallet's owner key.
   wallet policy refusals, at most 20 per wallet per hour (owner request; `gateway-api.md` §4).
 - 2026-12-04: Stellar testnet RPC relay at `app.stebritra.com/rpc/testnet` for gateways whose
   network reaches Cloudflare slowly (owner decision; `docs/ops/app-host.md`).
+- 2026-12-05: the `emresensoy/stebritra` GitHub repository was created **private** and `main` was pushed;
+  it becomes public on 2026-12-08 as in D-016, after a fresh privacy scan (owner decision).
