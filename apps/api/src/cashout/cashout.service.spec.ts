@@ -128,6 +128,28 @@ describe('CashoutService', () => {
     expect(rows.size).toBe(0);
   });
 
+  it('refuses an order whose amount differs from the accepted quote', async () => {
+    const { svc, gaian, rows } = setup();
+    gaian.quote.mockResolvedValueOnce({ ...(await gaian.quote()), settlementAmount: '2' });
+    await svc.quote(OWNER.publicKey(), { qrString: 'qr-string-1', amount: 100000 });
+    expect(await errorOf(svc.order(OWNER.publicKey(), 'q1'))).toMatchObject({ status: 502, error: 'gaian_bad_order' });
+    expect(rows.size).toBe(0);
+  });
+
+  it('refuses to pay an order Gaian has ended', async () => {
+    const { svc, rows, unsigned, server } = setup();
+    await svc.quote(OWNER.publicKey(), { qrString: 'qr-string-1', amount: 100000 });
+    await svc.order(OWNER.publicKey(), 'q1');
+    for (const r of rows.values()) Object.assign(r, { status: 22, statusLabel: 'cancelled' });
+    const signed = TransactionBuilder.fromXDR(unsigned.toXDR(), Networks.TESTNET);
+    signed.sign(OWNER);
+    expect(await errorOf(svc.submit(OWNER.publicKey(), { kind: 'payment', orderId: 'o1', signedXdr: signed.toXDR() }))).toMatchObject({
+      status: 409,
+      error: 'order_closed',
+    });
+    expect(server.sendTransaction).not.toHaveBeenCalled();
+  });
+
   it('submits the signed order payment, then has Gaian verify it', async () => {
     const { svc, gaian, server, unsigned } = setup();
     await svc.quote(OWNER.publicKey(), { qrString: 'qr-string-1', amount: 100000 });

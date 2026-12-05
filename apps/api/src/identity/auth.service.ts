@@ -14,6 +14,8 @@ const WINDOW_MS = 15 * 60_000;
 @Injectable()
 export class AuthRateLimits {
   readonly emailStart = new RateLimiter(10, WINDOW_MS);
+  /** Every caller together (one key): sign-in mail the service sends per window. */
+  readonly emailStartAll = new RateLimiter(200, WINDOW_MS);
   readonly verify = new RateLimiter(30, WINDOW_MS);
   readonly peek = new RateLimiter(30, WINDOW_MS);
   readonly googleStart = new RateLimiter(30, WINDOW_MS);

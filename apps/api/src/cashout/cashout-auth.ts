@@ -15,6 +15,8 @@ import { Keypair, StrKey } from '@stellar/stellar-sdk';
 export const CHALLENGE_TTL_MS = 5 * 60_000;
 export const SESSION_TTL_MS = 30 * 60_000;
 const HEADER = 'SteBriTra cash-out: sign in';
+/** Shown in the signed text, so an owner asked to sign it on another site can see whose it is. */
+export const CHALLENGE_DOMAIN = 'app.stebritra.com';
 /** SEP-53 prefix: Freighter signs SHA-256 of this prefix plus the message. */
 const SEP53_PREFIX = 'Stellar Signed Message:\n';
 
@@ -53,6 +55,9 @@ export class CashoutAuth {
     private readonly now: () => number = Date.now,
   ) {}
 
+  /** Code of each challenge already redeemed → its expiry (ms): a challenge opens one session only. */
+  private readonly used = new Map<string, number>();
+
   private mac(kind: string, payload: string): string {
     return b64url(createHmac('sha256', this.key).update(`${kind}\n${payload}`).digest());
   }
@@ -60,7 +65,7 @@ export class CashoutAuth {
   /** The text the owner signs. Readable in the Freighter prompt; the last line is the tag. */
   challenge(address: string): { message: string; expiresAt: string } {
     const expiresAt = new Date(this.now() + CHALLENGE_TTL_MS).toISOString();
-    const body = `${HEADER}\nAccount: ${address}\nExpires: ${expiresAt}\nNonce: ${b64url(randomBytes(12))}`;
+    const body = `${HEADER}\nAccount: ${address}\nExpires: ${expiresAt}\nNonce: ${b64url(randomBytes(12))}\nDomain: ${CHALLENGE_DOMAIN}`;
     return { message: `${body}\nCode: ${this.mac('challenge', body)}`, expiresAt };
   }
 
@@ -76,6 +81,10 @@ export class CashoutAuth {
     const exp = Date.parse((lines[2] ?? '').replace(/^Expires: /, ''));
     if (!Number.isFinite(exp) || exp < this.now()) throw new CashoutAuthError('the challenge expired');
     if (!verifyMessageSignature(address, message, signature)) throw new CashoutAuthError('bad signature');
+    const t = this.now();
+    for (const [c, e] of this.used) if (e < t) this.used.delete(c);
+    if (this.used.has(code)) throw new CashoutAuthError('the challenge was already used');
+    this.used.set(code, exp);
     const expiresAt = this.now() + SESSION_TTL_MS;
     const payload = b64url(Buffer.from(JSON.stringify({ a: address, e: expiresAt })));
     return { token: `${payload}.${this.mac('session', payload)}`, expiresAt: new Date(expiresAt).toISOString() };

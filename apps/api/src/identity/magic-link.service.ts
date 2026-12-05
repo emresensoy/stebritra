@@ -15,13 +15,6 @@ export function isWellFormedToken(token: unknown): token is string {
   return typeof token === 'string' && TOKEN_RE.test(token);
 }
 
-/** `alice@example.com` → `a***@example.com`. Shown on the confirm page before the user clicks. */
-export function maskEmail(email: string): string {
-  const at = email.lastIndexOf('@');
-  if (at <= 0) return '***';
-  return `${email[0]}***${email.slice(at)}`;
-}
-
 /**
  * Serializes all magic-link work for one email (count+insert in `start`, consume+invalidate in
  * `consume`) with a transaction-scoped advisory lock, so concurrent requests cannot race.
@@ -75,7 +68,10 @@ export class MagicLinkService {
 
   /**
    * Returns the masked email for a live (unused, unexpired) token without consuming it, or null.
-   * Lets the confirm page show "Sign in as a***@domain?" before the user clicks.
+   * Lets the confirm page show "Sign in as alice@example.com?" before the user clicks. The full
+   * address: a masked one (`a***@…`) looked the same for an attacker's look-alike address, so a
+   * forwarded link could sign the victim into the attacker's account. The token holder can sign
+   * in anyway, so showing it reveals nothing more.
    */
   async peek(token: unknown): Promise<string | null> {
     if (!isWellFormedToken(token)) return null;
@@ -83,7 +79,7 @@ export class MagicLinkService {
       where: { tokenHash: sha256Hex(token), usedAt: null, expiresAt: { gt: new Date() } },
       select: { email: true },
     });
-    return row ? maskEmail(row.email) : null;
+    return row?.email ?? null;
   }
 
   /**

@@ -3,14 +3,17 @@ import { Asset, Keypair, rpc, type Account, type Transaction, xdr } from '@stell
 import { AuditService } from '../audit/audit.service.js';
 import { ENV, type Env } from '../config.js';
 import type { CashoutOrder } from '../generated/prisma/client.js';
+import { isUniqueViolation } from '../common/prisma-errors.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { networkPassphrase, STELLAR_RPC, txStateOnce, waitForTx, type StellarRpc, type TxState } from '../stellar/soroban.js';
 import { CashoutAuth, CashoutAuthError } from './cashout-auth.js';
-import { buildTrustlineTx, checkGaianPayment, checkSignedCashoutTx, InvalidCashoutTxError } from './cashout-tx.js';
+import { buildTrustlineTx, checkGaianPayment, checkSignedCashoutTx, InvalidCashoutTxError, toBaseUnits } from './cashout-tx.js';
 import { GAIAN_CLIENT, GAIAN_TERMINAL, GaianError, type GaianApi, type GaianMarket, type GaianUser } from './gaian.client.js';
 
 /** Gaian quotes live 120 s; one is remembered a little longer for its order. */
 const QUOTE_MEMORY_MS = 5 * 60_000;
+/** A Gaian payment may stay valid at most this long after the order is placed. */
+const MAX_PAYMENT_VALIDITY_S = 24 * 3600;
 
 /** Timing settings; tests shorten them. */
 @Injectable()
@@ -84,7 +87,10 @@ export class CashoutService {
   private readonly usdc: Asset;
   private readonly kycCallbackUrl: string;
   /** Quotes given out in the last minutes, by id: an order may only use a quote of the same account. */
-  private readonly quotes = new Map<string, { address: string; at: number; fiatAmount: string; fiatCurrency: string; country: string }>();
+  private readonly quotes = new Map<
+    string,
+    { address: string; at: number; fiatAmount: string; fiatCurrency: string; country: string; settlement: string }
+  >();
 
   constructor(
     @Inject(ENV) env: Env,
@@ -176,7 +182,14 @@ export class CashoutService {
     const quote = await this.gaianCall(() => g.quote({ ...q, userId: user.userId, fromAddress: address }));
     const now = Date.now();
     for (const [id, v] of this.quotes) if (now - v.at > QUOTE_MEMORY_MS) this.quotes.delete(id);
-    this.quotes.set(quote.quoteId, { address, at: now, fiatAmount: String(quote.fiatAmount), fiatCurrency: quote.fiatCurrency, country: quote.country });
+    this.quotes.set(quote.quoteId, {
+      address,
+      at: now,
+      fiatAmount: String(quote.fiatAmount),
+      fiatCurrency: quote.fiatCurrency,
+      country: quote.country,
+      settlement: quote.settlementAmount,
+    });
     return quote;
   }
 
@@ -195,12 +208,17 @@ export class CashoutService {
     }
     let txHash: string;
     try {
+      // The owner accepted the quote's amount; the order must ask for exactly that.
+      if (toBaseUnits(quoted.settlement) !== order.settlementAmountBaseUnits) {
+        throw new InvalidCashoutTxError('the order amount differs from the quote');
+      }
       txHash = checkGaianPayment(order.encodedTransaction, this.passphrase, {
         source: address,
         depositAddress: order.depositAddress,
         asset: this.usdc,
         amount: order.settlementAmountBaseUnits,
         memo: order.memo,
+        notAfter: Math.floor(Date.now() / 1000) + MAX_PAYMENT_VALIDITY_S,
       });
     } catch (e) {
       if (e instanceof InvalidCashoutTxError) {
@@ -209,20 +227,25 @@ export class CashoutService {
       }
       throw e;
     }
-    const row = await this.prisma.cashoutOrder.create({
-      data: {
-        gaianOrderId: order.orderId,
-        owner: address,
-        amount: order.settlementAmountBaseUnits,
-        fiatAmount: quoted.fiatAmount,
-        fiatCurrency: quoted.fiatCurrency,
-        country: quoted.country,
-        txHash,
-        expiresAt: new Date(order.expiresAt),
-        status: 1,
-        statusLabel: 'awaiting_deposit',
-      },
-    });
+    const row = await this.prisma.cashoutOrder
+      .create({
+        data: {
+          gaianOrderId: order.orderId,
+          owner: address,
+          amount: order.settlementAmountBaseUnits,
+          fiatAmount: quoted.fiatAmount,
+          fiatCurrency: quoted.fiatCurrency,
+          country: quoted.country,
+          txHash,
+          expiresAt: new Date(order.expiresAt),
+          status: 1,
+          statusLabel: 'awaiting_deposit',
+        },
+      })
+      .catch((e: unknown) => {
+        if (isUniqueViolation(e)) throw httpError(HttpStatus.BAD_GATEWAY, 'gaian_bad_order', { detail: 'Gaian reused an order id' });
+        throw e;
+      });
     return {
       order: view(row),
       xdr: order.encodedTransaction,
@@ -240,6 +263,8 @@ export class CashoutService {
     if (body.kind === 'payment') {
       row = await this.ownOrder(address, body.orderId ?? '');
       if (row.expiresAt.getTime() < Date.now()) throw httpError(HttpStatus.CONFLICT, 'order_expired');
+      // Gaian ended the order (completed, failed, cancelled): a payment now would not be paid out.
+      if (GAIAN_TERMINAL.has(row.status)) throw httpError(HttpStatus.CONFLICT, 'order_closed', { detail: row.statusLabel });
     }
     let checked;
     try {

@@ -33,13 +33,16 @@ need the CSRF header.
    Account: G…
    Expires: 2026-12-05T03:10:00.000Z
    Nonce: …
+   Domain: app.stebritra.com
    Code: …
    ```
+   The `Domain` line lets an owner who is asked to sign it on another site see whose text it is.
 2. Freighter `signMessage(message, { address })` (SEP-53: ed25519 over
    `SHA-256("Stellar Signed Message:\n" + message)`). A signature of the raw message is also
    accepted (older wallets).
 3. `POST /v1/cashout/session` `{ "address", "message", "signature" (base64) }` →
    `{ "token", "expiresAt" }`, valid 30 minutes. 401 `bad_signature` with `detail` otherwise.
+   A challenge opens one session only: a second `session` with the same message is refused.
 
 Tokens are HMAC-signed with a key made at process start: a restart ends all sessions.
 
@@ -87,15 +90,18 @@ cash-out is disabled. Payments need `markets[country].status === "APPROVED"`.
    5 minutes (409 `quote_expired`). The service places the order with Gaian and checks its unsigned
    transaction before anyone sees it:
    - one `payment` from the account to the order's deposit address;
-   - asset `USDC:USDC_ISSUER`, amount = the order amount, text memo = the order memo;
-   - an expiry (time bound), a fee of at most 0.1 XLM, no signatures.
+   - asset `USDC:USDC_ISSUER`, amount = the order amount = the quote's `settlementAmount` (what the
+     owner accepted), text memo = the order memo;
+   - an expiry (time bound) at most 24 hours ahead, a fee of at most 0.1 XLM, no signatures.
 
-   Anything else is 502 `gaian_bad_order` and nothing is stored. The order is stored with the
+   Anything else is 502 `gaian_bad_order` and nothing is stored (also when Gaian answers an order
+   id that is already stored). The order is stored with the
    transaction's hash. Response: `{ "order", "xdr", "networkPassphrase", "memo", "depositAddress" }`.
 3. Freighter signs `xdr`, then `POST /v1/cashout/submit`
    `{ "kind": "payment", "orderId", "signedXdr" }`. The signed transaction must have the stored
    hash (400 `invalid_tx`), the order must be this account's (404 `unknown_order`) and not expired
-   (409 `order_expired`). The service submits it and waits up to 30 s. After success it calls
+   (409 `order_expired`) or ended by Gaian (409 `order_closed` with the status label, e.g. a
+   cancelled order: a payment would not be paid out). The service submits it and waits up to 30 s. After success it calls
    Gaian's verify, again while Gaian answers "pending" (at most 6 times, 2 s apart). Then it stores
    Gaian's order status.
 

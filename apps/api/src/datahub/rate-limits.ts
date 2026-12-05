@@ -30,6 +30,12 @@ export class DatahubRateLimits {
    * quota, or a stranger could lock a wallet out (pentest 2026-12-05). Only the device can make new
    * entries, so only the device can spend the quota.
    */
+  /** True if this entry was already counted in the window (a resend: the device's or anyone's). */
+  isCountedEntry(wallet: string, entryHash: string, now = Date.now()): boolean {
+    const at = this.countedEntries.get(`${wallet}|${entryHash}`);
+    return at !== undefined && at > now - this.countedWindowMs;
+  }
+
   consumeWalletEntry(wallet: string, entryHash: string, now = Date.now()): boolean {
     for (const [k, at] of this.countedEntries) {
       if (at > now - this.countedWindowMs) break;

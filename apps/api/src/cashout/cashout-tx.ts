@@ -53,6 +53,8 @@ export interface ExpectedPayment {
   /** Base units. */
   amount: bigint;
   memo: string;
+  /** Latest acceptable upper time bound (unix seconds): a signed payment must not stay valid for long. */
+  notAfter: number;
 }
 
 /**
@@ -76,6 +78,7 @@ export function checkGaianPayment(envelope: string, passphrase: string, e: Expec
   if (toBaseUnits(op.amount) !== e.amount) throw new InvalidCashoutTxError('the payment amount differs from the order');
   if (memoText(tx) !== e.memo) throw new InvalidCashoutTxError('the memo differs from the order');
   if (tx.signatures.length > 0) throw new InvalidCashoutTxError('the transaction is already signed');
+  if (Number(tx.timeBounds!.maxTime) > e.notAfter) throw new InvalidCashoutTxError('the transaction stays valid too long');
   return Buffer.from(tx.hash()).toString('hex');
 }
 

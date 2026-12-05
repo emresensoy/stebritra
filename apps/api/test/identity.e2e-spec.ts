@@ -135,11 +135,11 @@ describe('identity, notifications (e2e)', () => {
       expect((await prisma.magicLinkToken.findUniqueOrThrow({ where: { tokenHash: sha256Hex(token) } })).usedAt).toBeNull();
     });
 
-    it('peek shows the masked email without consuming; same 400 for unknown/used/expired', async () => {
+    it('peek shows the full email without consuming; same 400 for unknown/used/expired', async () => {
       const token = await latestToken('alice@example.com');
       await http.post('/auth/email/peek').send({ token }).expect(403); // CSRF header required
       const res = await http.post('/auth/email/peek').set(CSRF).send({ token }).expect(200);
-      expect(res.body).toEqual({ email: 'a***@example.com' });
+      expect(res.body).toEqual({ email: 'alice@example.com' });
       expect(res.headers['cache-control']).toBe('no-store');
       expect((await prisma.magicLinkToken.findUniqueOrThrow({ where: { tokenHash: sha256Hex(token) } })).usedAt).toBeNull();
       const unknown = await http.post('/auth/email/peek').set(CSRF).send({ token: 'A'.repeat(43) }).expect(400);

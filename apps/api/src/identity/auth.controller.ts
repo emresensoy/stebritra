@@ -55,7 +55,7 @@ function invalidLink(): HttpException {
 /**
  * Sign-in API. All POSTs need the `X-Stebritra-Csrf: 1` header (global CsrfGuard).
  * Email sign-in contract (see README): the emailed link opens the web page
- * `/auth/verify?token=…`, which calls `POST /auth/email/peek` to show "Sign in as a***@domain?"
+ * `/auth/verify?token=…`, which calls `POST /auth/email/peek` to show "Sign in as alice@example.com?"
  * and, on an explicit click, `POST /auth/email/verify`. There is no GET that consumes a token.
  */
 @Controller('auth')
@@ -79,11 +79,13 @@ export class AuthController {
   @HttpCode(202)
   async emailStart(@Body({ schema: StartBody }) body: z.infer<typeof StartBody>, @Req() req: Request) {
     if (!this.limits.emailStart.consume(ipKey(req.ip))) throw tooMany();
+    // A ceiling for all callers: many addresses (e.g. IPv6 /64s) must not turn us into a mailer.
+    if (!this.limits.emailStartAll.consume('all')) throw tooMany();
     await this.magicLinks.start(body.email, safeRedirectPath(body.next));
     return { ok: true };
   }
 
-  /** Masked email for a live link, without consuming it: 200 `{ email: 'a***@domain' }` or 400. */
+  /** The email of a live link, without consuming it: 200 `{ email }` or 400. */
   @Post('email/peek')
   @HttpCode(200)
   async emailPeek(@Body({ schema: TokenBody }) body: z.infer<typeof TokenBody>, @Req() req: Request, @Res({ passthrough: true }) res: Response) {

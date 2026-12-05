@@ -26,8 +26,11 @@ describe('CashoutAuth', () => {
   it('turns a signed challenge into a session token for that account', () => {
     const { message } = auth.challenge(OWNER.publicKey());
     expect(message).toContain(`Account: ${OWNER.publicKey()}`);
+    expect(message).toContain('Domain: app.stebritra.com');
     const { token } = auth.session(OWNER.publicKey(), message, sep53(OWNER, message));
     expect(auth.verifyToken(token)).toBe(OWNER.publicKey());
+    // One session per signed challenge: a relayed copy opens no second one.
+    expect(() => auth.session(OWNER.publicKey(), message, sep53(OWNER, message))).toThrow(/already used/);
   });
 
   it('refuses a forged, foreign, tampered or expired challenge', () => {

@@ -130,8 +130,12 @@ simulates the wallet's `preflight(to, amount)`:
 - if preflight passes and the token reported a balance error, the result is 5;
 - anything else is 6.
 
-Without an invoice the relay still submits (the "hacked firmware" path). The chain is the only
-guard there.
+Without an invoice the relay only checks (the "hacked firmware" path): a refused payment answers
+422 as above, and a payment the wallet would allow is not sent (400 `invoice_required`), so the
+relayer never pays a fee for an unrecorded transfer.
+
+A refusal is recorded once per entry. Anyone can resend a public signed entry; the answer is the
+same, but no new `RelayAttempt` row is written for it, so resends cannot fill the owner's activity.
 
 ### Pending payments
 
@@ -181,6 +185,7 @@ Result codes match the LoRa downlink (`lora-payload.md`). `reason` strings:
 Other errors:
 - 400 `invalid_entry` with a `detail` field, when the entry fails validation or does not match
   the invoice or device. A malformed body is a plain 400;
+- 400 `invoice_required`: no invoice, and the wallet would allow the payment (nothing is sent);
 - 404 `unknown_wallet` / `unknown_invoice`;
 - 409 `duplicate_press` (with the paying `txHash` when known): another invoice pays or paid this
   press (see above);

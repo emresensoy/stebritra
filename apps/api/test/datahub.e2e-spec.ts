@@ -214,6 +214,16 @@ describe('data hub: quote, relay, records (e2e)', () => {
       const res = await http.post('/v1/relay').send({ authEntry }).expect(422);
       expect(res.body).toEqual({ ok: false, result: 3, reason: 'PayeeNotAllowed' });
       expect(fake.sendTransaction).not.toHaveBeenCalled();
+      // Anyone can resend the public entry: same answer, but the owner's activity gets one row only.
+      await http.post('/v1/relay').send({ authEntry }).expect(422);
+      await expect(prisma.relayAttempt.count({ where: { walletId: WALLET, to: attacker } })).resolves.toBe(1);
+    });
+
+    it('without an invoice, a payment the wallet would allow is not sent (no sponsored fee)', async () => {
+      const authEntry = await makeEntry({ wallet: WALLET, to: Keypair.random().publicKey(), amount: 1n, expirationLedger: LATEST + 60, p256Key: DEVICE.privateKey });
+      const res = await http.post('/v1/relay').send({ authEntry }).expect(400);
+      expect(res.body.error).toBe('invoice_required');
+      expect(fake.sendTransaction).not.toHaveBeenCalled();
     });
 
     describe('device signature (checked off-chain before any simulation)', () => {
@@ -487,7 +497,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
         resetLimits(app);
         Object.assign(limits, { relayWallet: new RateLimiter(1, 3_600_000) });
         const entry = () => entryFor(q, { to: Keypair.random().publicKey() });
-        await http.post('/v1/relay').send({ authEntry: await entry() }).expect(200);
+        await http.post('/v1/relay').send({ authEntry: await entry() }).expect(400);
         await http.post('/v1/relay').send({ authEntry: await entry() }).expect(429, { error: 'rate_limited' });
       } finally {
         resetLimits(app);
@@ -507,7 +517,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
         }
         // Not expired, sent again and again: counted once.
         const fresh = await entryFor(q, { to: Keypair.random().publicKey() });
-        for (let i = 0; i < 3; i++) await http.post('/v1/relay').send({ authEntry: fresh }).expect(200);
+        for (let i = 0; i < 3; i++) await http.post('/v1/relay').send({ authEntry: fresh }).expect(400, { error: 'invoice_required', detail: 'this payment passes the wallet checks; quote an invoice to pay' });
         // A second distinct entry is over the quota of 1.
         await http.post('/v1/relay').send({ authEntry: await entryFor(q, { to: Keypair.random().publicKey() }) }).expect(429, { error: 'rate_limited' });
       } finally {

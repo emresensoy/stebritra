@@ -156,11 +156,19 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
     // The per-wallet quota comes after every check a resent genuine entry fails (an old one is
     // expired; a paid invoice answers above), and counts each distinct entry once: a replay of a
     // public signed entry can never use up the device's quota.
+    const resent = this.limits.isCountedEntry(p.wallet, p.entryHash);
     if (!this.limits.consumeWalletEntry(p.wallet, p.entryHash)) throw httpError(HttpStatus.TOO_MANY_REQUESTS, 'rate_limited');
 
     // Failing entries (bad signature, limits, balance) end here, without entering the queue.
     const rejected = await this.network(() => this.relayer.precheck(p));
-    if (rejected) return this.answer(p, input, rejected);
+    // A resent entry's refusal is not recorded again: anyone can resend a public entry, and its rows
+    // would fill the owner's activity cap with refusals (and invoice ids) the device never caused.
+    if (rejected) return resent ? toResponse(rejected) : this.answer(p, input, rejected);
+    // Without an invoice only a refusal is useful (the "hacked firmware" check). A payment that would
+    // pass is not sponsored: nothing would record it, and the relayer would pay its fee.
+    if (!input.invoiceId) {
+      throw httpError(HttpStatus.BAD_REQUEST, 'invoice_required', { detail: 'this payment passes the wallet checks; quote an invoice to pay' });
+    }
 
     if (this.relayer.busy) throw httpError(HttpStatus.SERVICE_UNAVAILABLE, 'busy');
     return this.answer(p, input, await this.network(() => this.relayer.exclusive(() => this.payExclusive(p, input))));

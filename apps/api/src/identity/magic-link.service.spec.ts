@@ -1,5 +1,5 @@
 import { sha256Hex } from '../common/crypto.js';
-import { MAGIC_LINK_TTL_MS, MAGIC_LINKS_PER_EMAIL, MagicLinkService, maskEmail } from './magic-link.service.js';
+import { MAGIC_LINK_TTL_MS, MAGIC_LINKS_PER_EMAIL, MagicLinkService } from './magic-link.service.js';
 
 function setup(recent = 0) {
   const tx = {
@@ -103,14 +103,10 @@ describe('MagicLinkService.consume', () => {
 describe('MagicLinkService.peek', () => {
   it('returns the masked email of a live token and never updates it', async () => {
     const { svc, prisma, tx } = setup();
-    await expect(svc.peek('A'.repeat(43))).resolves.toBe('a***@example.com');
+    await expect(svc.peek('A'.repeat(43))).resolves.toBe('alice@example.com');
     const where = prisma.magicLinkToken.findFirst.mock.calls[0]![0].where;
     expect(where).toMatchObject({ tokenHash: sha256Hex('A'.repeat(43)), usedAt: null });
     expect(where.expiresAt.gt).toBeInstanceOf(Date);
     expect(tx.magicLinkToken.updateMany).not.toHaveBeenCalled();
-  });
-  it('masks emails', () => {
-    expect(maskEmail('alice@example.com')).toBe('a***@example.com');
-    expect(maskEmail('b@x.io')).toBe('b***@x.io');
   });
 });

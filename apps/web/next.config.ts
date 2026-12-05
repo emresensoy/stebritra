@@ -17,6 +17,8 @@ const nextConfig: NextConfig = {
       },
     },
   },
+  // No `X-Powered-By: Next.js`. Security headers (HSTS, frame-ancestors, nosniff) are set by nginx.
+  poweredByHeader: false,
   // Dev request log would print /auth/verify?token=… (production does not log requests).
   logging: { incomingRequests: { ignore: [/\/auth\/verify/] } },
   async rewrites() {

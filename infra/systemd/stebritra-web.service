@@ -17,7 +17,12 @@ Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=read-only
+# Only this project is visible under /home (other projects' files stay out of reach after an RCE);
+# /root and /run/user are empty. Env files are read by systemd before the sandbox applies.
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/stebritra
+ProtectProc=invisible
+UMask=0077
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes

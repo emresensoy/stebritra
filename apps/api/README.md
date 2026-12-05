@@ -39,8 +39,8 @@ SameSite=Lax, Path=/); `stebritra_session` when `COOKIE_SECURE=false` (local htt
 
 | Endpoint | Body | Result |
 |---|---|---|
-| `POST /auth/email/start` | `{ email, next? }` | 202 `{ ok: true }` for any well-formed email (no account enumeration). 429 per IP. |
-| `POST /auth/email/peek` | `{ token }` | 200 `{ email: "a***@domain" }` without consuming; 400 `{ error: "invalid_or_expired" }` for unknown, used or expired links. 429 per IP. |
+| `POST /auth/email/start` | `{ email, next? }` | 202 `{ ok: true }` for any well-formed email (no account enumeration). 429 per IP (10 per 15 min) or for all callers together (200 per 15 min). |
+| `POST /auth/email/peek` | `{ token }` | 200 `{ email }` (the full address, so a forwarded look-alike link is visible) without consuming; 400 `{ error: "invalid_or_expired" }` for unknown, used or expired links. 429 per IP. |
 | `POST /auth/email/verify` | `{ token, next? }` | 200 `{ user, redirect }` and sets the session cookie; consumes this link and invalidates the email's other open links. 400 `invalid_or_expired`. |
 | `GET /auth/google/start?next=` | | 302 to Google (PKCE, state, nonce). 404 when Google is not configured. |
 | `GET /auth/google/callback` | | 302 to `next`, or to `/signin?error=google` / `/signin?error=google_link`. |
@@ -50,7 +50,7 @@ SameSite=Lax, Path=/); `stebritra_session` when `COOKIE_SECURE=false` (local htt
 
 **Magic-link page contract (web app).** The email links to `APP_BASE_URL/auth/verify?token=…&next=…`.
 There is no GET endpoint that consumes a link (mail scanners and login CSRF). The page:
-1. calls `POST /api/auth/email/peek { token }` and shows "Sign in as a***@domain?" (or "This link
+1. calls `POST /api/auth/email/peek { token }` and shows "Sign in as alice@example.com?" (or "This link
    is invalid or expired" on 400);
 2. on an explicit click, calls `POST /api/auth/email/verify { token, next }`, then navigates to
    the returned `redirect` (an allow-listed relative path);

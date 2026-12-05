@@ -17,7 +17,7 @@ function gaianTx(o: { dest?: string; amount?: string; asset?: Asset; memo?: stri
   return b.build();
 }
 
-const expected = { source: OWNER.publicKey(), depositAddress: DEPOSIT, asset: USDC, amount: 40_689_789n, memo: MEMO };
+const expected = { source: OWNER.publicKey(), depositAddress: DEPOSIT, asset: USDC, amount: 40_689_789n, memo: MEMO, notAfter: 4_000_000_000 };
 const fail = (fn: () => unknown) => {
   try {
     fn();
@@ -56,6 +56,7 @@ describe('checkGaianPayment', () => {
     expect(fail(() => checkGaianPayment(gaianTx({ timeout: 0 }).toXDR(), PASS, expected))).toMatch(/expiry/);
     expect(fail(() => checkGaianPayment(gaianTx({ fee: '2000000' }).toXDR(), PASS, expected))).toMatch(/fee/);
     expect(fail(() => checkGaianPayment('not xdr', PASS, expected))).toMatch(/envelope/);
+    expect(fail(() => checkGaianPayment(gaianTx().toXDR(), PASS, { ...expected, notAfter: 1 }))).toMatch(/valid too long/);
   });
 
   it('refuses an already signed transaction', () => {
