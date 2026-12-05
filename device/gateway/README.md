@@ -58,7 +58,7 @@ Known limits:
 ## Fleet mode (several gateways, one sensor)
 
 Several SteBriTra gateways (each HT-M2808 with its own chip key and its own `WALLET_ID`) can be in
-radio range of the same sensor, with every daemon subscribed to the same `TTN_DEVICE_ID`. TTN then
+radio range of the same sensor, with every daemon subscribed to the same `TTN_DEVICE_IDS`. TTN then
 delivers each uplink to all of them, with one `rx_metadata` entry per gateway that received it.
 Without fleet mode every daemon would pay for every press. With `TTN_GATEWAY_ID` and
 `FLEET_GATEWAY_IDS` set, exactly one pays: the gateway that received the press with the strongest
@@ -102,8 +102,9 @@ Limits:
 ## Files
 
 - `src/payload.ts`: LoRa codec (uplink types 1–3, 11-byte downlink, amount units).
-- `src/ttn.ts`: TTN MQTT client (subscribes only to `devices/<TTN_DEVICE_ID>/up`, backoff 2 s → 60 s)
-  and uplink parsing, `rx_metadata` included.
+- `src/ttn.ts`: TTN MQTT client (subscribes only to `devices/<id>/up` for each id in `TTN_DEVICE_IDS`,
+  answers on the sending device's `down/replace`, backoff 2 s → 60 s) and uplink parsing,
+  `rx_metadata` included.
 - `src/fleet.ts`: fleet arbitration (which gateway pays a press).
 - `src/signer.ts`: `ChipSigner` (`stebritra-hw sign-digest`, 10 s timeout, digest/key/signature checks,
   low-S) and `SoftwareSigner` (dev/tests).
@@ -119,7 +120,7 @@ Limits:
 |---|---|---|
 | `TTN_HOST` (or `TTN_REGION_HOST`) | `eu1.cloud.thethings.network` | MQTT over TLS, port `TTN_PORT` 8883 |
 | `TTN_APP_ID` | `wl55-buton` | `@ttn` is added when there is no tenant |
-| `TTN_DEVICE_ID` | `heltec-ab02s` | |
+| `TTN_DEVICE_IDS` | `heltec-ab02s` | comma-separated TTN end devices (sensors) this gateway serves, e.g. `heltec-ab02s,nucleo-wl55-b3`. Each must be on the wallet's sensor list (`device:register --ttn`). Presses, counters and answers are kept per device, so sensors may use the same counters. The old `TTN_DEVICE_ID` is refused at start. |
 | `TTN_API_KEY` | required | MQTT password; never logged |
 | `TTN_GATEWAY_ID` | unset | fleet mode: this board's TTN gateway id, e.g. `emre-gateway-one` |
 | `FLEET_GATEWAY_IDS` | unset | fleet mode: comma-separated TTN gateway ids of all fleet gateways, this one included. Set both or neither (empty = unset); the daemon refuses to start if only one is set, if `TTN_GATEWAY_ID` is not in the list, or on an empty entry, a duplicate or an id that is not TTN syntax (lowercase letters, digits, single inner dashes, 3–36 chars). |

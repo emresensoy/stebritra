@@ -16,7 +16,7 @@ test("defaults and the TTN app/tenant", () => {
   const c = loadConfig({ ...base, TTN_REGION_HOST: "eu1.example" });
   assert.equal(c.TTN_HOST, "eu1.example");
   assert.equal(c.ttnAppFull, "wl55-buton@ttn");
-  assert.equal(c.TTN_DEVICE_ID, "heltec-ab02s");
+  assert.deepEqual(c.ttnDeviceIds, ["heltec-ab02s"]);
   assert.equal(c.SIGNER, "chip");
   assert.equal(c.HW_SLOT, undefined);
   assert.equal(c.DEDUP_WINDOW_SEC, 600);
@@ -27,6 +27,14 @@ test("defaults and the TTN app/tenant", () => {
   assert.equal(loadConfig({ ...base, TTN_APP_ID: "app@tenant" }).ttnAppFull, "app@tenant");
   assert.equal(loadConfig({ ...base, HW_SLOT: "1" }).HW_SLOT, 1);
   assert.equal(loadConfig({ ...base, DEVICE_PUBLIC_KEY: ` 04${"AB".repeat(64)}\n` }).DEVICE_PUBLIC_KEY, `04${"ab".repeat(64)}`);
+});
+
+test("TTN_DEVICE_IDS: a list of served sensors; the old single-device name is refused", () => {
+  assert.deepEqual(loadConfig({ ...base, TTN_DEVICE_IDS: "heltec-ab02s, nucleo-wl55-b3" }).ttnDeviceIds, ["heltec-ab02s", "nucleo-wl55-b3"]);
+  for (const v of ["", "a,,b", "heltec-ab02s,heltec-ab02s", "Bad_Id"]) {
+    assert.throws(() => loadConfig({ ...base, TTN_DEVICE_IDS: v }), /invalid configuration: TTN_DEVICE_IDS/, v);
+  }
+  assert.throws(() => loadConfig({ ...base, TTN_DEVICE_ID: "heltec-ab02s" }), /renamed to TTN_DEVICE_IDS/);
 });
 
 test("invalid values are rejected without echoing secrets", () => {

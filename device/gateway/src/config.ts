@@ -5,7 +5,7 @@ export const SEC1_HEX = /^04[0-9a-f]{128}$/;
 
 const contractId = z.string().refine((s) => StrKey.isValidContract(s), "must be a C… contract address");
 const accountId = z.string().refine((s) => StrKey.isValidEd25519PublicKey(s), "must be a G… account address");
-/** TTN gateway id syntax: lowercase letters, digits and single inner dashes, 3–36 characters. */
+/** TTN gateway and end device id syntax: lowercase letters, digits and single inner dashes, 3–36 characters. */
 export const TTN_GATEWAY_ID_RE = /^(?=.{3,36}$)[a-z0-9](?:-?[a-z0-9])+$/;
 const int = (min: number, max: number, def: number) => z.coerce.number().int().min(min).max(max).default(def);
 
@@ -15,7 +15,11 @@ const EnvSchema = z.object({
   TTN_PORT: int(1, 65535, 8883),
   /** Application ID, with or without the `@ttn` tenant suffix. */
   TTN_APP_ID: z.string().min(1).default("wl55-buton"),
-  TTN_DEVICE_ID: z.string().min(1).default("heltec-ab02s"),
+  /**
+   * TTN end devices (sensors) this gateway serves, comma-separated. Every one of them must be on
+   * the wallet's sensor list in the service (`device:register --ttn`).
+   */
+  TTN_DEVICE_IDS: z.string().trim().default("heltec-ab02s"),
   TTN_API_KEY: z.string().min(1),
   /**
    * Fleet mode (several SteBriTra gateways receive the same sensor; the one with the strongest
@@ -86,6 +90,8 @@ export interface FleetConfig {
 export type GatewayConfig = z.infer<typeof EnvSchema> & {
   /** `<app>@<tenant>`: MQTT username and topic prefix. */
   ttnAppFull: string;
+  /** TTN_DEVICE_IDS, parsed. */
+  ttnDeviceIds: string[];
   /** Undefined when fleet mode is off. */
   fleet: FleetConfig | undefined;
   simSource: string;
@@ -94,6 +100,8 @@ export type GatewayConfig = z.infer<typeof EnvSchema> & {
 
 /** Validates the environment. Secrets are never echoed in errors. */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { dryRun?: boolean } = {}): GatewayConfig {
+  // Renamed: an old single-device setting must not be ignored silently.
+  if (env.TTN_DEVICE_ID !== undefined) throw new Error("invalid configuration: TTN_DEVICE_ID was renamed to TTN_DEVICE_IDS (comma-separated)");
   const input = { ...env, TTN_HOST: env.TTN_HOST ?? env.TTN_REGION_HOST };
   const parsed = EnvSchema.safeParse(input);
   if (!parsed.success) {
@@ -104,8 +112,22 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { dryRun?
   if (cfg.SIGNER === "software" && !cfg.SOFTWARE_KEY_FILE) throw new Error("invalid configuration: SIGNER=software needs SOFTWARE_KEY_FILE");
   if (cfg.WALLET_ID === cfg.USDC_SAC) throw new Error("invalid configuration: WALLET_ID equals USDC_SAC");
   const ttnAppFull = cfg.TTN_APP_ID.includes("@") ? cfg.TTN_APP_ID : `${cfg.TTN_APP_ID}@ttn`;
+  const ttnDeviceIds = idList("TTN_DEVICE_IDS", cfg.TTN_DEVICE_IDS);
+  if (ttnDeviceIds.length === 0) throw new Error("invalid configuration: TTN_DEVICE_IDS is empty");
   const fleet = fleetConfig(cfg.TTN_GATEWAY_ID || undefined, cfg.FLEET_GATEWAY_IDS || undefined);
-  return { ...cfg, ttnAppFull, fleet, simSource: cfg.SIM_SOURCE_ACCOUNT, dryRun: opts.dryRun ?? false };
+  return { ...cfg, ttnAppFull, ttnDeviceIds, fleet, simSource: cfg.SIM_SOURCE_ACCOUNT, dryRun: opts.dryRun ?? false };
+}
+
+/** A comma-separated list of TTN ids: syntax checked, no empty or duplicate entries. */
+function idList(name: string, list: string): string[] {
+  if (list === "") return [];
+  const ids = list.split(",").map((id) => id.trim());
+  for (const id of ids) {
+    if (id === "") throw new Error(`invalid configuration: ${name} has an empty entry`);
+    if (!TTN_GATEWAY_ID_RE.test(id)) throw new Error(`invalid configuration: ${name}: ${JSON.stringify(id)} is not a TTN id (lowercase letters, digits and dashes, 3-36 characters)`);
+  }
+  if (new Set(ids).size !== ids.length) throw new Error(`invalid configuration: ${name} has a duplicate entry`);
+  return ids;
 }
 
 /** TTN_GATEWAY_ID / FLEET_GATEWAY_IDS: both unset, or both set with this gateway in the list. */

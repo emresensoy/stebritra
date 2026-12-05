@@ -231,7 +231,7 @@ async function main(): Promise<number> {
   const report = await runCloneAttempt({
     wallet: cfg.WALLET_ID,
     devicePublicKey: cfg.DEVICE_PUBLIC_KEY,
-    ttnDeviceId: cfg.TTN_DEVICE_ID,
+    ttnDeviceId: cfg.ttnDeviceIds[0]!,
     networkPassphrase: cfg.NETWORK_PASSPHRASE,
     expirationLedgers: cfg.AUTH_EXPIRATION_LEDGERS,
     chain,

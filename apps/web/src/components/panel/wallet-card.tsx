@@ -177,7 +177,7 @@ export function WalletCard({
             {wallet.name}
           </h2>
           <p className="text-sm text-slate">
-            Wallet <AddressLink address={wallet.walletId} /> · device {wallet.ttnDeviceId}
+            Wallet <AddressLink address={wallet.walletId} /> · {wallet.ttnDeviceIds.length === 1 ? "sensor" : "sensors"} {wallet.ttnDeviceIds.join(", ")}
             {wallet.keyType ? ` · ${wallet.keyType === "P256" ? "P-256" : "Ed25519"} key` : ""}
           </p>
         </div>

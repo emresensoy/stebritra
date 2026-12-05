@@ -87,7 +87,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
     app = await makeApp(baseEnv(), fake);
     prisma = app.get(PrismaService);
     await prisma.$executeRawUnsafe('TRUNCATE "DataRecord", "Invoice", "Device" CASCADE');
-    await prisma.device.create({ data: { walletId: WALLET, ttnDeviceId: TTN, publicKey: DEVICE.publicKeySec1.toString('hex'), name: 'HT-M2808 gateway' } });
+    await prisma.device.create({ data: { walletId: WALLET, ttnDeviceIds: [TTN, 'second-sensor'], publicKey: DEVICE.publicKeySec1.toString('hex'), name: 'HT-M2808 gateway' } });
     http = request(app.getHttpServer());
   });
   afterAll(async () => {
@@ -144,12 +144,12 @@ describe('data hub: quote, relay, records (e2e)', () => {
       expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
     });
 
-    it('GET /v1/data lists paid records newest first with rounded coordinates', async () => {
+    it('GET /v1/data lists paid records newest first with rounded coordinates (any of the wallet’s sensors)', async () => {
       const q = await quote();
-      await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: record(18) }).expect(200);
+      await http.post('/v1/relay').send({ authEntry: await entryFor(q), invoiceId: q.invoiceId, record: { ...record(18), ttnDeviceId: 'second-sensor' } }).expect(200);
       const res = await http.get('/v1/data').query({ wallet: WALLET, limit: 1 }).expect(200);
       expect(res.body.records).toHaveLength(1);
-      expect(res.body.records[0]).toMatchObject({ counter: 18, lat: 38.42, lon: 27.14, fix: true, amount: '500000', invoiceId: q.invoiceId });
+      expect(res.body.records[0]).toMatchObject({ ttnDeviceId: 'second-sensor', counter: 18, lat: 38.42, lon: 27.14, fix: true, amount: '500000', invoiceId: q.invoiceId });
       const all = await http.get('/v1/data').query({ wallet: WALLET }).expect(200);
       expect(all.body.records.map((r: { counter: number }) => r.counter)).toEqual([18, 17]);
       await http.get('/v1/data').query({ wallet: 'nope' }).expect(400);
@@ -608,7 +608,7 @@ describe('data hub: quote, relay, records (e2e)', () => {
 
   it('keeps at most MAX_OPEN_INVOICES open invoices per wallet (oldest expire)', async () => {
     const wallet = randomContractId();
-    await prisma.device.create({ data: { walletId: wallet, ttnDeviceId: 'cap-test', publicKey: '04' + 'cd'.repeat(64), name: 'cap' } });
+    await prisma.device.create({ data: { walletId: wallet, ttnDeviceIds: ['cap-test'], publicKey: '04' + 'cd'.repeat(64), name: 'cap' } });
     const ids: string[] = [];
     for (let i = 0; i < MAX_OPEN_INVOICES + 3; i++) ids.push((await quote(wallet)).invoiceId);
     expect(await prisma.invoice.count({ where: { walletId: wallet, status: 'open' } })).toBe(MAX_OPEN_INVOICES);

@@ -4,7 +4,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 
 export interface NewDevice {
   walletId: string;
-  ttnDeviceId: string;
+  ttnDeviceIds: string[];
   publicKey: string;
   name: string;
   ownerUserId?: string | null;
@@ -24,9 +24,9 @@ export class DevicesService {
     return this.prisma.device.findMany({ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take });
   }
 
-  /** Inserts the device, or updates key, TTN id and name if the wallet is already registered. */
+  /** Inserts the device, or updates key, TTN ids and name if the wallet is already registered. */
   register(d: NewDevice): Promise<Device> {
-    const data = { ttnDeviceId: d.ttnDeviceId, publicKey: d.publicKey, name: d.name, ownerUserId: d.ownerUserId ?? null };
+    const data = { ttnDeviceIds: d.ttnDeviceIds, publicKey: d.publicKey, name: d.name, ownerUserId: d.ownerUserId ?? null };
     return this.prisma.device.upsert({ where: { walletId: d.walletId }, create: { walletId: d.walletId, ...data }, update: data });
   }
 }

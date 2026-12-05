@@ -153,7 +153,7 @@ describe.skipIf(!LIVE)('owner panel on testnet (live)', () => {
     app = mod.createNestApplication<NestExpressApplication>({ logger: ['error'] });
     await app.init();
     prisma = app.get(PrismaService);
-    await prisma.device.create({ data: { walletId: wallet, ttnDeviceId: 'live-owner', publicKey: device.publicKeySec1.toString('hex'), name: 'live owner test' } });
+    await prisma.device.create({ data: { walletId: wallet, ttnDeviceIds: ['live-owner'], publicKey: device.publicKeySec1.toString('hex'), name: 'live owner test' } });
     http = request(app.getHttpServer());
   }, 240_000);
 

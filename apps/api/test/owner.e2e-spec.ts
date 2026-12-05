@@ -151,7 +151,7 @@ describe('owner panel API (e2e)', () => {
     Object.assign(app.get(OwnerRateLimits), { read: big(), fx: big(), tx: big(), submit: big() });
     prisma = app.get(PrismaService);
     await prisma.$executeRawUnsafe('TRUNCATE "RelayAttempt", "DataRecord", "Invoice", "Device" CASCADE');
-    await prisma.device.create({ data: { walletId: WALLET, ttnDeviceId: 'heltec-ab02s', publicKey: P256.toString('hex'), name: 'HT-M2808 gateway' } });
+    await prisma.device.create({ data: { walletId: WALLET, ttnDeviceIds: ['heltec-ab02s'], publicKey: P256.toString('hex'), name: 'HT-M2808 gateway' } });
     http = request(app.getHttpServer());
   });
   afterAll(async () => {
@@ -175,7 +175,7 @@ describe('owner panel API (e2e)', () => {
       expect(res.body.wallet).toEqual({
         walletId: WALLET,
         name: 'HT-M2808 gateway',
-        ttnDeviceId: 'heltec-ab02s',
+        ttnDeviceIds: ['heltec-ab02s'],
         keyType: 'P256',
         keyActive: true,
         owner: OWNER.publicKey(),
@@ -213,7 +213,7 @@ describe('owner panel API (e2e)', () => {
     it('reports truncated when more devices are registered than it scans', async () => {
       const settings = app.get(OwnerSettings);
       const other = randomContractId();
-      await prisma.device.create({ data: { walletId: other, ttnDeviceId: 'second', publicKey: P256.toString('hex'), name: 'second' } });
+      await prisma.device.create({ data: { walletId: other, ttnDeviceIds: ['second'], publicKey: P256.toString('hex'), name: 'second' } });
       settings.maxDevices = 1;
       try {
         const res = await http.get(`/v1/owner/${OWNER.publicKey()}/wallets`).expect(200);

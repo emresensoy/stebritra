@@ -79,3 +79,11 @@ API of the "Stellar Payments with Fystack & Gaian" track (D-002). Protocol:
   currency, country, status and the transaction hash (table `CashoutOrder`).
 - Rejected: Fystack (custodial wallets, against "SteBriTra never holds keys"); paying Gaian
   directly from the device wallet (Gaian needs a classic payment with a memo from a G-account).
+
+## D-025 Several sensors per gateway (2026-12-05)
+
+Decision (owner): LoRa end devices of different kinds work together. A gateway serves every sensor in
+its `TTN_DEVICE_IDS`, and its wallet pays for every sensor on its `ttnDeviceIds` list in the service
+(`device:register --ttn a,b`). Presses, counters, de-duplication and downlinks are per TTN end device;
+a new devAddr of a device starts a new session like a smaller fCnt. Fleet arbitration is unchanged:
+per uplink, among fleet gateways only. First second sensor: `nucleo-wl55-b3` (NUCLEO-WL55JC1).

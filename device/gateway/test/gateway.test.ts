@@ -19,7 +19,6 @@ const attacker = Keypair.random().publicKey();
 const txHash = "1a2b3c4d" + "0".repeat(56);
 
 const settings: GatewaySettings = {
-  ttnDeviceId: "heltec-ab02s",
   wallet,
   token,
   attacker,
@@ -104,20 +103,22 @@ function setup(o: Opts = {}) {
     },
   };
   const signer = o.signer ?? new SoftwareSigner(randomBytes(32));
+  const publishedTo: string[] = [];
   const gw = new Gateway({
     settings: { ...settings, dryRun: o.dryRun ?? false, pressDeadlineMs: o.pressDeadlineMs ?? 60_000, acceptSimulated: o.acceptSimulated ?? false, fleet: o.fleet },
     chain,
     signer,
     service,
-    publish: async (p) => {
+    publish: async (p, deviceId) => {
       if (o.publishFails) throw new Error("mqtt offline");
       events.push("publish");
       published.push(p);
+      publishedTo.push(deviceId);
     },
     log: o.logLines ? pino({ level: "debug" }, { write: (l: string) => void o.logLines!.push(l) }) : log,
     now: o.now,
   });
-  return { gw, calls, relays, published, signer, reports, events, logLines: o.logLines ?? [] };
+  return { gw, calls, relays, published, publishedTo, signer, reports, events, logLines: o.logLines ?? [] };
 }
 
 let fcnt = 100;
@@ -165,6 +166,25 @@ test("type 1: quote → preflight → simulate → sign → relay with invoice a
   assert.equal(out.result, Result.Paid);
   assert.equal(s.published.length, 1);
   assert.deepEqual(decodeDownlink(s.published[0]!), { result: 0, counter: 17, amountMilli: 50, txPrefix: "1a2b3c4d" });
+});
+
+test("several sensors: the same counter from two devices is two presses, each answered on its own device", async () => {
+  const s = setup();
+  const a = (await s.gw.handle(uplink(T1)))!;
+  const b = (await s.gw.handle(uplink(T1, { deviceId: "nucleo-wl55-b3", devAddr: "260B0001" })))!;
+  assert.equal(a.result, Result.Paid);
+  assert.equal(b.result, Result.Paid);
+  assert.equal(b.deviceId, "nucleo-wl55-b3");
+  assert.deepEqual(s.relays.map((r) => r.record?.ttnDeviceId), ["heltec-ab02s", "nucleo-wl55-b3"]);
+  assert.deepEqual(s.publishedTo, ["heltec-ab02s", "nucleo-wl55-b3"]);
+  // A poll re-sends the stored answer to the device that asked.
+  await s.gw.handle(uplink("03 0011", { deviceId: "nucleo-wl55-b3", devAddr: "260B0001" }));
+  assert.deepEqual(s.publishedTo, ["heltec-ab02s", "nucleo-wl55-b3", "nucleo-wl55-b3"]);
+  // A rejoin of one device (fCnt back to 1) forgets only that device's presses.
+  await s.gw.handle(uplink(T1, { deviceId: "nucleo-wl55-b3", fCnt: 1, uplinkId: "as:up:rejoin" }));
+  assert.equal(s.relays.length, 3);
+  await s.gw.handle(uplink(T1));
+  assert.equal(s.relays.length, 3);
 });
 
 test("type 1: the relayed signature verifies against the signer key", async () => {
@@ -481,7 +501,7 @@ test("de-dup: fCnt going backwards (reboot/rejoin) forgets answered presses", as
   assert.equal(s.relays.length, 2);
 });
 
-test("de-dup: the key includes devAddr", async () => {
+test("de-dup: a new devAddr of the same device is a new session (rejoin), so its counter may repeat", async () => {
   const s = setup();
   await s.gw.handle(uplink(T1, { devAddr: "260B0001" }));
   await s.gw.handle(uplink(T1, { devAddr: "260B0002" }));

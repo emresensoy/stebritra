@@ -155,7 +155,7 @@ describe.skipIf(!LIVE)('data hub relay on testnet (live)', () => {
     app = mod.createNestApplication<NestExpressApplication>({ logger: ['error'] });
     await app.init();
     prisma = app.get(PrismaService);
-    await prisma.device.create({ data: { walletId: wallet, ttnDeviceId: 'live-test', publicKey: device.publicKeySec1.toString('hex'), name: 'live test' } });
+    await prisma.device.create({ data: { walletId: wallet, ttnDeviceIds: ['live-test'], publicKey: device.publicKeySec1.toString('hex'), name: 'live test' } });
   }, 240_000);
 
   afterAll(async () => {

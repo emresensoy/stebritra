@@ -42,7 +42,7 @@ function setup() {
     fake.options.reconnectPeriod = o.reconnectPeriod;
     return fake;
   };
-  const ttn = new TtnClient({ host: "eu1.cloud.thethings.network", port: 8883, appId: "wl55-buton@ttn", deviceId: "heltec-ab02s", apiKey: "NNSXS.secret", minBackoffMs: 1000, maxBackoffMs: 8000 }, log, connect);
+  const ttn = new TtnClient({ host: "eu1.cloud.thethings.network", port: 8883, appId: "wl55-buton@ttn", deviceIds: ["heltec-ab02s", "nucleo-wl55-b3"], apiKey: "NNSXS.secret", minBackoffMs: 1000, maxBackoffMs: 8000 }, log, connect);
   return { fake, ttn, url: () => url, opts: () => opts };
 }
 
@@ -135,7 +135,8 @@ test("TtnClient: connects with the app as username, subscribes on every connect"
   assert.equal(opts().clean, true);
   fake.emit("connect");
   fake.emit("connect");
-  assert.deepEqual(fake.subscribed, ["v3/wl55-buton@ttn/devices/heltec-ab02s/up", "v3/wl55-buton@ttn/devices/heltec-ab02s/up"]);
+  const both = ["v3/wl55-buton@ttn/devices/heltec-ab02s/up", "v3/wl55-buton@ttn/devices/nucleo-wl55-b3/up"];
+  assert.deepEqual(fake.subscribed, [...both, ...both]);
 });
 
 test("TtnClient: reconnect backoff doubles up to the max and resets on connect", () => {
@@ -151,26 +152,34 @@ test("TtnClient: reconnect backoff doubles up to the max and resets on connect",
   assert.equal(ttn.backoffMs, 1000);
 });
 
-test("TtnClient: delivers this device's uplinks only", () => {
+test("TtnClient: subscribes to every served device and delivers their uplinks only", () => {
   const { fake, ttn } = setup();
+  fake.emit("connect");
+  assert.deepEqual(fake.subscribed, ["v3/wl55-buton@ttn/devices/heltec-ab02s/up", "v3/wl55-buton@ttn/devices/nucleo-wl55-b3/up"]);
   const got: TtnUplink[] = [];
   ttn.onUplink((u) => got.push(u));
   const t = "v3/wl55-buton@ttn/devices/heltec-ab02s/up";
   fake.emit("message", t, Buffer.from(fixture));
+  const second = JSON.parse(fixture);
+  second.end_device_ids.device_id = "nucleo-wl55-b3";
+  fake.emit("message", "v3/wl55-buton@ttn/devices/nucleo-wl55-b3/up", Buffer.from(JSON.stringify(second)));
+  // A message whose device does not match its topic, an unserved device, garbage: dropped.
+  fake.emit("message", t, Buffer.from(JSON.stringify(second)));
   const other = JSON.parse(fixture);
   other.end_device_ids.device_id = "other-device";
-  fake.emit("message", t, Buffer.from(JSON.stringify(other)));
-  fake.emit("message", "v3/wl55-buton@ttn/devices/other-device/up", Buffer.from(fixture));
+  fake.emit("message", "v3/wl55-buton@ttn/devices/other-device/up", Buffer.from(JSON.stringify(other)));
   fake.emit("message", t, Buffer.from("garbage"));
-  assert.equal(got.length, 1);
+  assert.deepEqual(got.map((u) => u.deviceId), ["heltec-ab02s", "nucleo-wl55-b3"]);
 });
 
 test("TtnClient: publishes downlinks on down/replace; errors propagate; close ends the client", async () => {
   const { fake, ttn } = setup();
-  await ttn.publishDownlink(Buffer.alloc(11));
-  assert.equal(fake.published[0]!.topic, "v3/wl55-buton@ttn/devices/heltec-ab02s/down/replace");
+  await ttn.publishDownlink("heltec-ab02s", Buffer.alloc(11));
+  await ttn.publishDownlink("nucleo-wl55-b3", Buffer.alloc(11));
+  assert.deepEqual(fake.published.map((p) => p.topic), ["v3/wl55-buton@ttn/devices/heltec-ab02s/down/replace", "v3/wl55-buton@ttn/devices/nucleo-wl55-b3/down/replace"]);
+  await assert.rejects(ttn.publishDownlink("other-device", Buffer.alloc(11)), /not a served device/);
   fake.failPublish = true;
-  await assert.rejects(ttn.publishDownlink(Buffer.alloc(11)), /offline/);
+  await assert.rejects(ttn.publishDownlink("heltec-ab02s", Buffer.alloc(11)), /offline/);
   await ttn.close();
   assert.ok(fake.ended);
 });

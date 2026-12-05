@@ -50,7 +50,8 @@ export class OwnerSettings {
 export interface WalletView {
   walletId: string;
   name: string;
-  ttnDeviceId: string;
+  /** TTN end devices (sensors) this wallet pays for. */
+  ttnDeviceIds: string[];
   /** Type of the current device key; the registered key's type after a revoke. */
   keyType: 'P256' | 'Ed25519' | null;
   keyActive: boolean;
@@ -333,7 +334,7 @@ export class OwnerService {
     return {
       walletId,
       name: device.name,
-      ttnDeviceId: device.ttnDeviceId,
+      ttnDeviceIds: device.ttnDeviceIds,
       keyType: extras?.key?.type ?? registeredKeyType(device.publicKey),
       keyActive: info.keyActive,
       owner: info.owner,

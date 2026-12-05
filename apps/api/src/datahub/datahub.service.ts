@@ -121,8 +121,8 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
     const p = this.parse(() => parseAuthEntry(input.authEntry, { token: this.env.USDC_CONTRACT_ID }));
     const device = await this.devices.findByWallet(p.wallet);
     if (!device) throw httpError(HttpStatus.NOT_FOUND, 'unknown_wallet');
-    if (input.record && input.record.ttnDeviceId !== device.ttnDeviceId) {
-      throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: 'record.ttnDeviceId is not this wallet’s device' });
+    if (input.record && !device.ttnDeviceIds.includes(input.record.ttnDeviceId)) {
+      throw httpError(HttpStatus.BAD_REQUEST, 'invalid_entry', { detail: 'record.ttnDeviceId is not one of this wallet’s sensors' });
     }
     // Forged entries end here: no simulation, no per-wallet quota used, nothing recorded.
     this.parse(() => verifyEntrySignature(p, device.publicKey, networkPassphrase(this.env)));

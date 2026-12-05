@@ -108,13 +108,14 @@ export interface TtnOptions {
   port: number;
   /** `<app>@<tenant>`, e.g. `wl55-buton@ttn`. */
   appId: string;
-  deviceId: string;
+  /** End devices to serve: one uplink subscription each; uplinks of other devices are dropped. */
+  deviceIds: readonly string[];
   apiKey: string;
   minBackoffMs?: number;
   maxBackoffMs?: number;
 }
 
-export function topics(o: Pick<TtnOptions, "appId" | "deviceId">) {
+export function topics(o: { appId: string; deviceId: string }) {
   const base = `v3/${o.appId}/devices/${o.deviceId}`;
   // `down/replace` replaces the device's downlink queue, so only the latest answer waits there.
   return { up: `${base}/up`, down: `${base}/down/replace` };
@@ -138,14 +139,15 @@ export class TtnClient {
   readonly #opts: Required<TtnOptions>;
   readonly #log: Logger;
   readonly #client: MqttClientLike;
-  readonly #topics: { up: string; down: string };
+  /** Uplink topic → device id. */
+  readonly #up: Map<string, string>;
   #handler: ((up: TtnUplink) => void) | undefined;
   #backoff: number;
 
   constructor(opts: TtnOptions, log: Logger, connect: ConnectFn = mqtt.connect as unknown as ConnectFn) {
     this.#opts = { minBackoffMs: 2000, maxBackoffMs: 60_000, ...opts };
     this.#log = log;
-    this.#topics = topics(opts);
+    this.#up = new Map(opts.deviceIds.map((deviceId) => [topics({ appId: opts.appId, deviceId }).up, deviceId]));
     this.#backoff = this.#opts.minBackoffMs;
     this.#client = connect(`mqtts://${opts.host}:${opts.port}`, {
       username: opts.appId,
@@ -159,10 +161,12 @@ export class TtnClient {
     this.#client.on("connect", () => {
       this.#backoff = this.#opts.minBackoffMs;
       this.#client.options.reconnectPeriod = this.#backoff;
-      this.#log.info({ host: opts.host, topic: this.#topics.up }, "ttn connected");
-      this.#client.subscribe(this.#topics.up, { qos: 0 }, (err) => {
-        if (err) this.#log.error({ err: err.message }, "ttn subscribe failed");
-      });
+      this.#log.info({ host: opts.host, topics: [...this.#up.keys()] }, "ttn connected");
+      for (const topic of this.#up.keys()) {
+        this.#client.subscribe(topic, { qos: 0 }, (err) => {
+          if (err) this.#log.error({ topic, err: err.message }, "ttn subscribe failed");
+        });
+      }
     });
     this.#client.on("reconnect", () => {
       this.#log.warn({ nextRetryMs: this.#backoff }, "ttn reconnecting");
@@ -173,13 +177,14 @@ export class TtnClient {
     // Never log the error object itself: some mqtt errors echo connect options.
     this.#client.on("error", (err: Error) => this.#log.error({ err: err.message }, "ttn error"));
     this.#client.on("message", (topic: string, msg: Buffer) => {
-      if (topic !== this.#topics.up) return;
+      const deviceId = this.#up.get(topic);
+      if (deviceId === undefined) return;
       const up = parseUplink(msg);
       if (!up) {
         this.#log.warn({ topic, bytes: msg.length }, "ttn message is not a data uplink");
         return;
       }
-      if (up.deviceId !== opts.deviceId) return;
+      if (up.deviceId !== deviceId) return;
       this.#handler?.(up);
     });
   }
@@ -192,10 +197,12 @@ export class TtnClient {
     this.#handler = handler;
   }
 
-  /** Queues the downlink (replace semantics). Resolves when the broker accepted it. */
-  publishDownlink(payload: Buffer): Promise<void> {
+  /** Queues the downlink for a served device (replace semantics). Resolves when the broker accepted it. */
+  publishDownlink(deviceId: string, payload: Buffer): Promise<void> {
+    if (!this.#opts.deviceIds.includes(deviceId)) return Promise.reject(new Error(`not a served device: ${deviceId}`));
+    const topic = topics({ appId: this.#opts.appId, deviceId }).down;
     return new Promise((resolve, reject) => {
-      this.#client.publish(this.#topics.down, downlinkMessage(payload), { qos: 0 }, (err) => (err ? reject(err) : resolve()));
+      this.#client.publish(topic, downlinkMessage(payload), { qos: 0 }, (err) => (err ? reject(err) : resolve()));
     });
   }
 

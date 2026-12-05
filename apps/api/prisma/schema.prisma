@@ -69,7 +69,8 @@ model Device {
   id          String   @id @default(uuid()) @db.Uuid
   /// The device wallet contract (C-address).
   walletId    String   @unique
-  ttnDeviceId String
+  /// TTN end devices (sensors) this wallet pays for; a relayed record must name one of them.
+  ttnDeviceIds String[]
   /// Hex of the wallet's `key()` at registration: SEC1 uncompressed P-256 (65 bytes) or Ed25519 (32 bytes).
   publicKey   String
   /// Null for the demo seed device.

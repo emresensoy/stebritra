@@ -6,7 +6,8 @@ import type { FxRate } from "@/lib/panel";
 export interface WalletView {
   walletId: string;
   name: string;
-  ttnDeviceId: string;
+  /** TTN end devices (sensors) this wallet pays for. */
+  ttnDeviceIds: string[];
   keyType: "P256" | "Ed25519" | null;
   keyActive: boolean;
   owner: string;

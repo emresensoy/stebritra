@@ -61,10 +61,9 @@ async function main(): Promise<void> {
   await startupChecks({ chain, signer, devicePublicKey: cfg.DEVICE_PUBLIC_KEY, attacker: cfg.ATTACKER_ACCOUNT, wallet: cfg.WALLET_ID, log });
 
   const service = new ServiceClient({ baseUrl: cfg.SERVICE_URL, timeoutMs: cfg.SERVICE_TIMEOUT_MS, relayTimeoutMs: cfg.RELAY_TIMEOUT_MS });
-  const ttn = new TtnClient({ host: cfg.TTN_HOST, port: cfg.TTN_PORT, appId: cfg.ttnAppFull, deviceId: cfg.TTN_DEVICE_ID, apiKey: cfg.TTN_API_KEY }, log);
+  const ttn = new TtnClient({ host: cfg.TTN_HOST, port: cfg.TTN_PORT, appId: cfg.ttnAppFull, deviceIds: cfg.ttnDeviceIds, apiKey: cfg.TTN_API_KEY }, log);
   const gateway = new Gateway({
     settings: {
-      ttnDeviceId: cfg.TTN_DEVICE_ID,
       wallet: cfg.WALLET_ID,
       token: cfg.USDC_SAC,
       attacker: cfg.ATTACKER_ACCOUNT,
@@ -79,14 +78,14 @@ async function main(): Promise<void> {
     chain,
     signer,
     service,
-    publish: (payload) => ttn.publishDownlink(payload),
+    publish: (payload, deviceId) => ttn.publishDownlink(deviceId, payload),
     log,
   });
   ttn.onUplink((up) => {
     gateway.handle(up).catch((err) => log.error({ err: err instanceof Error ? err.message : String(err) }, "uplink handling failed"));
   });
   log.info(
-    { wallet: cfg.WALLET_ID, token: cfg.USDC_SAC, signer: signer.kind, device: cfg.TTN_DEVICE_ID, app: cfg.ttnAppFull, service: cfg.SERVICE_URL, dryRun: cfg.dryRun, fleet: cfg.fleet ?? "off" },
+    { wallet: cfg.WALLET_ID, token: cfg.USDC_SAC, signer: signer.kind, devices: cfg.ttnDeviceIds, app: cfg.ttnAppFull, service: cfg.SERVICE_URL, dryRun: cfg.dryRun, fleet: cfg.fleet ?? "off" },
     "gateway started",
   );
 

@@ -10,9 +10,10 @@ authenticates itself: only the chip can produce it, and the wallet contract enfo
 
 ## Registered devices
 
-Table `Device`: `walletId` (C-address), `ttnDeviceId`, `publicKey` (from the wallet's `key()`),
-`ownerUserId`, `name`, `createdAt`. Register a wallet with
-`pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s --name "HT-M2808 gateway"`.
+Table `Device`: `walletId` (C-address), `ttnDeviceIds` (the TTN end devices, i.e. sensors, the
+wallet pays for), `publicKey` (from the wallet's `key()`), `ownerUserId`, `name`, `createdAt`.
+Register a wallet, or replace its sensor list, with
+`pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s,nucleo-wl55-b3 --name "HT-M2808 gateway"`.
 The command reads `key()` and `info()` from the chain. It refuses a revoked key and a wallet whose
 token is not the configured USDC SAC. Only wallets in this table can use `/v1/relay`.
 
@@ -74,8 +75,8 @@ The service checks, in this order, and stops at the first failure:
      - `to` is a plain G- or C-address (not muxed), but not the wallet itself;
      - `amount` is an i128 above 0;
    - no sub-invocations.
-2. The wallet is registered (else 404 `unknown_wallet`), and `record.ttnDeviceId` equals the
-   device's `ttnDeviceId` (else 400). The signature must verify against the registered device
+2. The wallet is registered (else 404 `unknown_wallet`), and `record.ttnDeviceId` is one of the
+   device's `ttnDeviceIds` (else 400). The signature must verify against the registered device
    key, as the wallet's `__check_auth` will (else 400 `invalid_entry` with `detail: "bad_signature"`,
    with no simulation and nothing recorded): payload = sha256 of the entry's HashIdPreimage
    (`WithAddress` form for `addressV2`); P-256 is ECDSA over that payload with raw r‖s and

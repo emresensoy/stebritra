@@ -23,7 +23,7 @@ Errors have the form `{ "error": "code", "detail"?: "…" }`. A malformed reques
 {
   "walletId": "C…",
   "name": "HT-M2808 gateway",
-  "ttnDeviceId": "heltec-ab02s",
+  "ttnDeviceIds": ["heltec-ab02s", "nucleo-wl55-b3"],
   "keyType": "P256",
   "keyActive": true,
   "owner": "G…",
