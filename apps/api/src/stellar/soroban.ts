@@ -61,3 +61,38 @@ export function readSource(env: Pick<Env, 'RELAYER_SECRET' | 'DATAHUB_ACCOUNT'>)
   if (env.RELAYER_SECRET) return Keypair.fromSecret(env.RELAYER_SECRET).publicKey();
   return env.DATAHUB_ACCOUNT ?? Keypair.random().publicKey();
 }
+
+export type TxState = { status: 'SUCCESS'; ledger: number } | { status: 'FAILED' | 'PENDING' };
+
+/** One `getTransaction`, bounded by `limitMs`; unknown, failed-to-read or late answers are PENDING. */
+export async function txStateOnce(server: StellarRpc, hash: string, limitMs: number, onError?: (e: unknown) => void): Promise<TxState> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<null>((res) => {
+    timer = setTimeout(() => res(null), limitMs);
+  });
+  try {
+    const res = await Promise.race([server.getTransaction(hash), late]);
+    if (res?.status === rpc.Api.GetTransactionStatus.SUCCESS) return { status: 'SUCCESS', ledger: res.ledger };
+    if (res?.status === rpc.Api.GetTransactionStatus.FAILED) return { status: 'FAILED' };
+  } catch (e) {
+    onError?.(e);
+  } finally {
+    clearTimeout(timer);
+  }
+  return { status: 'PENDING' };
+}
+
+/** Polls until the transaction is final or `timeoutMs` passes, even if an RPC call hangs. */
+export async function waitForTx(
+  server: StellarRpc,
+  hash: string,
+  o: { timeoutMs: number; intervalMs: number; onError?: (e: unknown) => void },
+): Promise<TxState> {
+  const deadline = Date.now() + o.timeoutMs;
+  for (;;) {
+    const r = await txStateOnce(server, hash, Math.max(1, deadline - Date.now()), o.onError);
+    if (r.status !== 'PENDING') return r;
+    if (Date.now() >= deadline) return r;
+    await new Promise((res) => setTimeout(res, Math.min(o.intervalMs, Math.max(0, deadline - Date.now()))));
+  }
+}

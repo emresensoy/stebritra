@@ -81,3 +81,36 @@ export async function signWithFreighter(xdr: string, address: string, networkPas
     return failure(e, "Freighter did not sign the transaction.");
   }
 }
+
+/** Base64 of the signature bytes, whichever form Freighter answered in (v4 string, v3 bytes). */
+function signatureBase64(sig: unknown): string | null {
+  if (typeof sig === "string" && sig.length > 0) return sig;
+  if (sig instanceof Uint8Array) {
+    let bin = "";
+    for (const b of sig) bin += String.fromCharCode(b);
+    return btoa(bin);
+  }
+  return null;
+}
+
+/**
+ * Signs a short sign-in text with the account key (SEP-53 `signMessage`). It is not a transaction:
+ * it moves nothing and costs nothing. Answers the signature as base64.
+ */
+export async function signMessageWithFreighter(message: string, address: string): Promise<FreighterResult<string>> {
+  try {
+    const f = await api();
+    const res = await withTimeout(f.signMessage(message, { address, networkPassphrase: TESTNET_PASSPHRASE }), SIGN_TIMEOUT_MS, SIGN_TIMED_OUT);
+    if ("timedOut" in res) {
+      return { ok: false, message: "Freighter did not answer. Open the Freighter extension to finish or reject the request, then try again." };
+    }
+    const sig = signatureBase64(res.signedMessage);
+    if (res.error || !sig) return failure(res.error, "Freighter did not sign the message.");
+    if (res.signerAddress && res.signerAddress !== address) {
+      return { ok: false, message: "Freighter signed with a different account. Select the connected account and try again." };
+    }
+    return { ok: true, value: sig };
+  } catch (e) {
+    return failure(e, "Could not ask Freighter for a signature.");
+  }
+}

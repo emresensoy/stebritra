@@ -41,11 +41,12 @@ async function request<T>(
   path: string,
   body: unknown,
   fetchImpl: FetchLike,
+  extraHeaders: Record<string, string> = {},
 ): Promise<ApiResult<T>> {
   if (!path.startsWith("/") || path.startsWith("//")) {
     throw new Error("API path must be a relative path starting with a single /");
   }
-  const headers: Record<string, string> = { Accept: "application/json" };
+  const headers: Record<string, string> = { ...extraHeaders, Accept: "application/json" };
   const init: RequestInit = { method, headers, credentials: "same-origin", cache: "no-store" };
   if (method === "POST") {
     headers["Content-Type"] = "application/json";
@@ -71,14 +72,15 @@ async function request<T>(
 // `fetch` is read at call time (not captured at import) so tests and polyfills can replace it.
 const defaultFetch: FetchLike = (input, init) => fetch(input, init);
 
-export function apiGet<T>(path: string, fetchImpl: FetchLike = defaultFetch): Promise<ApiResult<T>> {
-  return request<T>("GET", path, undefined, fetchImpl);
+export function apiGet<T>(path: string, fetchImpl: FetchLike = defaultFetch, headers?: Record<string, string>): Promise<ApiResult<T>> {
+  return request<T>("GET", path, undefined, fetchImpl, headers);
 }
 
 export function apiPost<T>(
   path: string,
   body: unknown = {},
   fetchImpl: FetchLike = defaultFetch,
+  headers?: Record<string, string>,
 ): Promise<ApiResult<T>> {
-  return request<T>("POST", path, body, fetchImpl);
+  return request<T>("POST", path, body, fetchImpl, headers);
 }

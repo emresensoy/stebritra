@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
-import { StrKey } from '@stellar/stellar-sdk';
+import { Asset, Networks, StrKey } from '@stellar/stellar-sdk';
 import { z } from 'zod';
 
 // In development `.env` is a symlink to /root/secrets/stebritra/db.env (never committed).
@@ -87,6 +87,25 @@ const Env = z
       (v) => (v === '' ? undefined : v),
       z.string().refine((v) => StrKey.isValidEd25519PublicKey(v), 'must be a G-address').optional(),
     ),
+    /**
+     * Issuer of the classic USDC asset behind USDC_CONTRACT_ID (Circle testnet USDC). Used for the
+     * owner's USDC trustline and to check Gaian payments; must match USDC_CONTRACT_ID.
+     */
+    USDC_ISSUER: z
+      .string()
+      .refine((v) => StrKey.isValidEd25519PublicKey(v), 'must be a G-address')
+      .default('GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'),
+
+    // ── cash-out with Gaian (D-024). Keys: /root/secrets/stebritra/gaian.env ──
+    /** Gaian API v2. Sandbox only: it settles Stellar testnet USDC; production pays out real money. */
+    GAIAN_API_URL: z
+      .url({ protocol: /^https$/ })
+      .refine((v) => new URL(v).hostname.startsWith('sandbox.'), 'must be a Gaian sandbox URL (testnet only)')
+      .default('https://sandbox.gaian.network'),
+    /** Cash-out is enabled only when both are set; otherwise its routes answer 503. */
+    GAIAN_API_KEY: optionalString,
+    GAIAN_API_SECRET: optionalString,
+
     /** Price of storing one record, token base units (7 decimals). Default 0.05 USDC. */
     DATA_PRICE_STROOPS: z.coerce.bigint().min(1n).max(BigInt(Number.MAX_SAFE_INTEGER)).default(500_000n),
   })
@@ -99,6 +118,12 @@ const Env = z
     }
     if (env.SESSION_IDLE_DAYS > env.SESSION_TTL_DAYS) {
       ctx.addIssue({ code: 'custom', path: ['SESSION_IDLE_DAYS'], message: 'must not exceed SESSION_TTL_DAYS' });
+    }
+    if (new Asset('USDC', env.USDC_ISSUER).contractId(Networks.TESTNET) !== env.USDC_CONTRACT_ID) {
+      ctx.addIssue({ code: 'custom', path: ['USDC_ISSUER'], message: 'USDC:USDC_ISSUER is not the asset of USDC_CONTRACT_ID' });
+    }
+    if (Boolean(env.GAIAN_API_KEY) !== Boolean(env.GAIAN_API_SECRET)) {
+      ctx.addIssue({ code: 'custom', path: ['GAIAN_API_KEY'], message: 'set both GAIAN_API_KEY and GAIAN_API_SECRET or neither' });
     }
     const google = [env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET, env.GOOGLE_REDIRECT_URL];
     if (google.some(Boolean) && !google.every(Boolean)) {

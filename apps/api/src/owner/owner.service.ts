@@ -4,7 +4,17 @@ import { AuditService } from '../audit/audit.service.js';
 import { ENV, type Env } from '../config.js';
 import { DevicesService } from '../devices/devices.service.js';
 import type { Device } from '../generated/prisma/client.js';
-import { networkPassphrase, readSource, simulateRead, SimulationFailedError, STELLAR_RPC, type StellarRpc } from '../stellar/soroban.js';
+import {
+  networkPassphrase,
+  readSource,
+  simulateRead,
+  SimulationFailedError,
+  STELLAR_RPC,
+  txStateOnce,
+  waitForTx,
+  type StellarRpc,
+  type TxState,
+} from '../stellar/soroban.js';
 import {
   checkOwnerTx,
   describeCall,
@@ -58,8 +68,6 @@ export interface WalletView {
   day: number;
   readAt: string;
 }
-
-type TxState = { status: 'SUCCESS'; ledger: number } | { status: 'FAILED' | 'PENDING' };
 
 function httpError(status: HttpStatus, error: string, extra: Record<string, unknown> = {}): HttpException {
   return new HttpException({ error, ...extra }, status);
@@ -365,32 +373,16 @@ export class OwnerService {
   }
 
   /** Polls until the transaction is final or the deadline passes, even if an RPC call hangs. */
-  private async waitFor(hash: string): Promise<TxState> {
-    const deadline = Date.now() + this.settings.pollTimeoutMs;
-    for (;;) {
-      const r = await this.statusOnce(hash, Math.max(1, deadline - Date.now()));
-      if (r.status !== 'PENDING') return r;
-      if (Date.now() >= deadline) return r;
-      await new Promise((res) => setTimeout(res, Math.min(this.settings.pollIntervalMs, Math.max(0, deadline - Date.now()))));
-    }
+  private waitFor(hash: string): Promise<TxState> {
+    return waitForTx(this.rpcServer, hash, {
+      timeoutMs: this.settings.pollTimeoutMs,
+      intervalMs: this.settings.pollIntervalMs,
+      onError: (e) => this.log.warn(`getTransaction ${hash}: ${message(e)}`),
+    });
   }
 
-  /** One `getTransaction`, bounded by `limitMs`; unknown, failed or late answers are PENDING. */
-  private async statusOnce(hash: string, limitMs = this.settings.pollTimeoutMs): Promise<TxState> {
-    let timer: NodeJS.Timeout | undefined;
-    const late = new Promise<null>((res) => {
-      timer = setTimeout(() => res(null), limitMs);
-    });
-    try {
-      const res = await Promise.race([this.rpcServer.getTransaction(hash), late]);
-      if (res?.status === rpc.Api.GetTransactionStatus.SUCCESS) return { status: 'SUCCESS', ledger: res.ledger };
-      if (res?.status === rpc.Api.GetTransactionStatus.FAILED) return { status: 'FAILED' };
-    } catch (e) {
-      this.log.warn(`getTransaction ${hash}: ${message(e)}`);
-    } finally {
-      clearTimeout(timer);
-    }
-    return { status: 'PENDING' };
+  private statusOnce(hash: string): Promise<TxState> {
+    return txStateOnce(this.rpcServer, hash, this.settings.pollTimeoutMs, (e) => this.log.warn(`getTransaction ${hash}: ${message(e)}`));
   }
 
   private networkError(what: string, e: unknown, txHash?: string): HttpException {

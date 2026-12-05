@@ -87,3 +87,17 @@ describe("apiGet", () => {
     expect(res).toEqual({ ok: false, status: 401, error: "unauthenticated", body: { error: "unauthenticated" } });
   });
 });
+
+describe("extra headers", () => {
+  it("sends an Authorization header but never lets it replace the fixed ones", async () => {
+    const fetchImpl = mockFetch(jsonResponse(200, {}));
+    await apiGet("/v1/cashout/account", fetchImpl, { Authorization: "Bearer t", Accept: "text/html" });
+    await apiPost("/v1/cashout/link", {}, fetchImpl, { Authorization: "Bearer t", "X-Stebritra-Csrf": "0" });
+    const get = fetchImpl.mock.calls[0][1]?.headers as Record<string, string>;
+    const post = fetchImpl.mock.calls[1][1]?.headers as Record<string, string>;
+    expect(get.Authorization).toBe("Bearer t");
+    expect(get.Accept).toBe("application/json");
+    expect(post.Authorization).toBe("Bearer t");
+    expect(post["X-Stebritra-Csrf"]).toBe("1");
+  });
+});

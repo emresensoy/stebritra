@@ -169,6 +169,34 @@ model RelayAttempt {
   @@index([walletId, createdAt])
 }
 
+// ───────────────────────────── cash-out (D-024) ─────────────────────────────
+
+/// A Gaian cash-out order: the owner's USDC paid to Gaian, local currency to a QR beneficiary.
+/// No personal data: beneficiary details stay with Gaian and are only shown to the owner.
+model CashoutOrder {
+  id           String    @id @default(uuid()) @db.Uuid
+  gaianOrderId String    @unique
+  /// Paying Stellar account (G-address), proven by a signed challenge.
+  owner        String
+  /// USDC base units (7 decimals), fees included.
+  amount       BigInt
+  /// Local amount as Gaian quoted it, decimal string.
+  fiatAmount   String
+  fiatCurrency String
+  country      String
+  /// Hash of Gaian's unsigned payment (hex); the signed transaction must have the same hash.
+  txHash       String
+  expiresAt    DateTime
+  /// Gaian order status code and label (`GET /api/v2/orders/:id`).
+  status       Int
+  statusLabel  String
+  submittedAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([owner, createdAt])
+}
+
 // ───────────────────────────── audit / notifications ─────────────────────────────
 
 enum ActorKind {

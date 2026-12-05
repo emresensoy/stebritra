@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { CashoutCard } from "@/components/panel/cashout-card";
 import { WalletCard } from "@/components/panel/wallet-card";
 import { primaryButton, smallButton, textInput, textLink } from "@/components/ui";
 import { connectFreighter } from "@/lib/freighter";
@@ -231,6 +232,8 @@ export function OwnerPanel() {
           />
         ))}
       </section>
+
+      {address && <CashoutCard address={address} />}
     </main>
   );
 }

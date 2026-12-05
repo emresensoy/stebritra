@@ -55,3 +55,27 @@ never holds the device wallet's owner key.
   network reaches Cloudflare slowly (owner decision; `docs/ops/app-host.md`).
 - 2026-12-05: the `emresensoy/stebritra` GitHub repository was created **private** and `main` was pushed;
   it becomes public on 2026-12-08 as in D-016, after a fresh privacy scan (owner decision).
+
+## D-024 Cash-out with Gaian (2026-12-05)
+
+Decision (owner): the owner panel gets a Gaian cash-out, so SteBriTra also integrates a sponsor
+API of the "Stellar Payments with Fystack & Gaian" track (D-002). Protocol:
+`docs/protocol/cashout-api.md`.
+
+- Flow: withdraw USDC from a device wallet to the owner's Freighter account (existing `withdraw`),
+  then pay a Gaian order from that account. Gaian pays local currency to the beneficiary of a
+  payment QR. Two Freighter signatures; the server holds no owner key.
+- Generic QR screen (owner choice): any QR Gaian supports. Gaian pays out in VN, PH, BR, AR, PE, TH,
+  ID and CO, not in Türkiye or Chile; the panel says so. The demo uses Gaian's sandbox VietQR on
+  Stellar testnet: no real money moves.
+- Full onboarding (owner choice): the account is proven with a Freighter `signMessage` (SEP-53)
+  sign-in, then the service finds or creates the Gaian user with that account as its wallet and
+  hands out Gaian's hosted KYC link. The owner's Freighter account was linked once to their
+  existing KYC-approved sandbox user (2026-12-05), so the demo needs no new KYC.
+- Gaian's unsigned payment is checked before the owner sees it (one USDC payment of the order
+  amount to the deposit address, with the order memo and an expiry); the signed transaction must
+  have the same hash. The panel also builds the USDC trustline the owner's account needs.
+- No personal data is stored: only Gaian's user id and KYC status are read; orders keep amounts,
+  currency, country, status and the transaction hash (table `CashoutOrder`).
+- Rejected: Fystack (custodial wallets, against "SteBriTra never holds keys"); paying Gaian
+  directly from the device wallet (Gaian needs a classic payment with a memo from a G-account).

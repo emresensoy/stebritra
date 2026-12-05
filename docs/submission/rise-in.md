@@ -52,6 +52,11 @@ The owner manages each machine from a non-custodial panel with Freighter: limits
 Chilean pesos, allowed payees, revoking or restoring a stolen device's key, and withdrawing the
 balance. SteBriTra never holds owner or device keys.
 
+The owner can also cash out: USDC withdrawn from a machine's wallet is paid out as local currency
+through Gaian to the beneficiary of a payment QR. The owner signs the payment in Freighter, and
+Gaian's identity check runs on Gaian's own page. The demo uses the Gaian sandbox and its test VietQR;
+Gaian does not pay out in Türkiye or Chile yet.
+
 ## How does it use Stellar?
 
 - **Soroban smart accounts.** Each machine has its own custom-account contract. Its `__check_auth`
@@ -67,7 +72,10 @@ balance. SteBriTra never holds owner or device keys.
 - **Reflector oracle.** Limits entered in TRY or CLP are converted to USDC with Reflector's price
   feeds.
 - **Freighter.** The owner signs every wallet change in the browser; the server builds unsigned
-  transactions only.
+  transactions only. A SEP-53 signed message proves the owner's account for cash-out.
+- **Gaian cash-out.** Quote, order and verify go through Gaian's API on the server. The owner's
+  account pays the order in USDC with a classic payment and memo. The server checks Gaian's unsigned
+  transaction (amount, deposit address, memo, expiry) before Freighter shows it.
 
 Demo wallet contract (testnet): `CBXIGKXOLW6K3SYTQSTFARSWFVMGLTQCUVG7OOQCWCGFMMJASHAVGQIT`
 
@@ -77,6 +85,8 @@ an audit.
 ## Notes for filling in the form
 
 - Track: "Build Your Bridge" (Payments & Remittances).
+- Sponsor track: "Stellar Payments with Fystack & Gaian", through the Gaian cash-out (D-024). Fystack
+  is not used: its wallets are custodial.
 - Ecosystem bonus (two or more tools): Reflector and Smart Wallets (Soroban custom account) are both
   named above. Passkey Kit is not used, so it is not claimed.
 - The repository URL works only after the repository is made public on 2026-12-08 (D-016).

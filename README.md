@@ -10,6 +10,10 @@ a cap per payment, a cap per day and a list of allowed payees. The wallet enforc
 `__check_auth`, so hacked gateway software or a copied SD card cannot drain it. The owner manages
 the wallet from a non-custodial panel with Freighter; the server never holds owner keys.
 
+The owner can also cash out: USDC withdrawn from a machine's wallet is paid out as local currency
+through [Gaian](https://gaian.network/) to the beneficiary of a payment QR, signed in Freighter
+(Gaian sandbox on testnet).
+
 Built for the Stellar "Build Your Bridge" hackathon (Rise In, Chile and Türkiye).
 **Stellar testnet only. Not audited.**
 
@@ -64,6 +68,8 @@ flowchart LR
   PN -- "unsigned tx / signed tx" --> R
   R -- "submit (owner pays fee)" --> W
   RF["Reflector oracle<br/>TRY/CLP → USD → USDC"] -. "rates" .-> R
+  R -- "quote, order, verify<br/>(API keys on the server)" --> GA["Gaian (sandbox)<br/>USDC → local currency"]
+  O -- "USDC payment of a Gaian order<br/>(signed in Freighter)" --> GA
 ```
 
 The result travels back to the sensor through the gateway daemon and TTN as an 11-byte LoRa downlink.
@@ -74,7 +80,7 @@ The result travels back to the sensor through the gateway daemon and TTN as an 1
 contracts/device-wallet  Soroban smart wallet: custom account, P-256 or Ed25519 device key, owner limits
 device/gateway           gateway daemon for the HT-M2808 (own npm package, not in the pnpm workspace)
 apps/api                 NestJS API + worker (PostgreSQL, Prisma): data service and relay (/v1/data, /v1/relay),
-                         owner panel API (/v1/owner, /v1/wallets, /v1/fx), sign-in
+                         owner panel API (/v1/owner, /v1/wallets, /v1/fx), Gaian cash-out (/v1/cashout), sign-in
 apps/web                 Next.js owner panel (/panel, signs with Freighter)
 packages/shared          money and currency helpers
 packages/stellar         Reflector price client
@@ -132,6 +138,25 @@ Protocol: [docs/protocol/owner-api.md](docs/protocol/owner-api.md).
 4. Freighter signs it in the browser; `POST /v1/owner/submit` checks its shape and submits it. The
    owner's account pays the fee. The server adds no signature and holds no owner key.
 
+### Cash-out with Gaian
+
+Protocol: [docs/protocol/cashout-api.md](docs/protocol/cashout-api.md), decision D-024.
+
+1. The owner withdraws USDC from a device wallet to their Freighter account (above).
+2. In the panel's cash-out card the owner signs a short sign-in text in Freighter (SEP-53
+   `signMessage`), which proves the account. Then the panel can enable USDC on the account (a
+   `changeTrust` the owner signs) and link a Gaian user, with Gaian's hosted KYC page if needed.
+3. The owner pastes a payment QR and the local amount. Gaian quotes the USDC to pay, fee included.
+4. On confirmation the service places the Gaian order and checks Gaian's unsigned transaction: one
+   USDC payment of the order amount to the order's deposit address, with the order memo and an
+   expiry. Freighter signs it; the service submits it (the signed transaction must have the checked
+   hash) and asks Gaian to verify it. Gaian then pays the beneficiary.
+
+Gaian pays out in VN, PH, BR, AR, PE, TH, ID and CO, not yet in Türkiye or Chile. On the sandbox the
+beneficiary is Gaian's test VietQR, so no real money moves. The service stores no personal data:
+only Gaian's user id and KYC status are read, and orders keep amounts, status and the transaction
+hash.
+
 ## Security model
 
 | | Enforced by |
@@ -141,6 +166,7 @@ Protocol: [docs/protocol/owner-api.md](docs/protocol/owner-api.md).
 | Payee allow-list, per-payment cap, daily cap (UTC day) | wallet contract |
 | Limits, payees, key rotation/revocation, withdrawal, upgrade, ownership hand-over: owner only | wallet contract (`owner.require_auth()`) |
 | Early signature check, invoice matching, signature expiry window, rate limits, fee cap | SteBriTra service (saves fees and gives clear errors; not a security boundary) |
+| Cash-out: only the account owner's signature moves its USDC; Gaian's transaction is checked before signing | Freighter signature (owner); SteBriTra service checks the payment and binds Gaian user, KYC link and orders to a signed sign-in |
 
 Threat cases:
 
@@ -191,7 +217,8 @@ corepack pnpm --filter @stebritra/web dev          # panel on http://127.0.0.1:3
 ```
 
 The relay needs a funded testnet fee account (`RELAYER_SECRET`) and a data service account
-(`DATAHUB_ACCOUNT`); without them `/v1/relay` and `/v1/data/quote` answer 503. Settings are listed in
+(`DATAHUB_ACCOUNT`); without them `/v1/relay` and `/v1/data/quote` answer 503. Cash-out needs Gaian
+sandbox API keys (`GAIAN_API_KEY`, `GAIAN_API_SECRET`); without them the Gaian routes answer 503. Settings are listed in
 `apps/api/src/config.ts`. Live testnet tests and device deployment are described in
 [apps/api/README.md](apps/api/README.md), [contracts/README.md](contracts/README.md) and
 [device/gateway/README.md](device/gateway/README.md). Secrets are never in the repository.
