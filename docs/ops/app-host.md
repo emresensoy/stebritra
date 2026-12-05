@@ -27,3 +27,24 @@
 - Deploy: as root on a clean `main`, run `infra/deploy.sh`. It installs dependencies, builds, runs
   `prisma migrate deploy`, installs the units and restarts the services, then checks `/health`.
 - Logs: `journalctl -u stebritra-api` (JSON lines, pino).
+
+## Device wallet TTL (testnet)
+
+A device wallet calls `instance().extend_ttl(100_000, 500_000)` on every payment. That extends the
+wallet instance and the shared Wasm code once their TTL falls below 100,000 ledgers (about 5.8
+days). For the 18 KB Wasm code this rent costs about 9.5 XLM, far above the relayer's 0.1 XLM
+resource fee cap. Every payment then fails with result 6 (`resource fee … above the relayer
+limit` in the API log). This happened on 2026-12-05 at about 17:05 UTC.
+
+Fix, paid by the deploy account (not the relayer):
+
+```sh
+stellar contract extend --wasm-hash 20b92b66bf23629f892ff3b184b51b808e4278db9f2a03acac58248ad89d5a01 \
+  --ledgers-to-extend 1000000 --source-account <deployer> --network testnet
+stellar contract extend --id <each wallet C…> --ledgers-to-extend 1000000 --durability persistent \
+  --source-account <deployer> --network testnet
+```
+
+On 2026-12-05 the code and the three gateway wallets were extended to ledger 7,094,014–7,094,017.
+They fall below the threshold again around ledger 6,994,000 (late January 2027). Extend a new wallet
+right after deploying it.
