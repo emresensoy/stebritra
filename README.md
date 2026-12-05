@@ -17,6 +17,9 @@ through [Gaian](https://gaian.network/) to the beneficiary of a payment QR, sign
 Built for the Stellar "Build Your Bridge" hackathon (Rise In, Chile and Türkiye).
 **Stellar testnet only. Not audited.**
 
+[![SteBriTra demo video (2:30)](https://img.youtube.com/vi/FUDSZvGoj7E/maxresdefault.jpg)](https://youtu.be/FUDSZvGoj7E)
+
+- Demo video (2:30): https://youtu.be/FUDSZvGoj7E
 - Website: https://stebritra.com
 - Owner panel: https://app.stebritra.com/panel
 - Demo wallet contract:
