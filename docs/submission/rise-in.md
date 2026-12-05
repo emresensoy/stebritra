@@ -54,8 +54,18 @@ balance. SteBriTra never holds owner or device keys.
 
 The owner can also cash out: USDC withdrawn from a machine's wallet is paid out as local currency
 through Gaian to the beneficiary of a payment QR. The owner signs the payment in Freighter, and
-Gaian's identity check runs on Gaian's own page. The demo uses the Gaian sandbox and its test VietQR;
-Gaian does not pay out in Türkiye or Chile yet.
+Gaian's identity check runs on Gaian's own page. Gaian does not pay out in Türkiye or Chile yet,
+so the demo uses the Gaian sandbox and its test VietQR (no real money moves):
+
+1. The owner withdraws 2 USDC from the demo wallet to their Freighter account.
+2. In the panel's cash-out card the owner signs in with Freighter (a signed message, not a
+   transaction) and enables USDC on the account.
+3. The owner pastes the test VietQR and 10,000 VND. Gaian quotes 0.5812827 USDC, fee included.
+4. The owner confirms. SteBriTra checks Gaian's transaction and Freighter signs it. Gaian verifies
+   the payment and reports the order as completed within seconds.
+
+Paid on testnet:
+[`9e8ade92…acf998`](https://stellar.expert/explorer/testnet/tx/9e8ade927e2f8ee8c63e504c13e3aa98384a7d5a66778821d37482fe65acf998).
 
 ## How does it use Stellar?
 
