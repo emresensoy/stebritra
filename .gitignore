@@ -35,3 +35,6 @@ apps/api/src/generated/
 
 # Private ops notes (server details not for the public repo)
 /ops-private/
+/media/
+__pycache__/
+*.pyc

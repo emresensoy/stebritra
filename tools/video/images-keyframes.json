@@ -1,0 +1,135 @@
+{
+ "style": "Flat 2D cartoon illustration in the style of a friendly animated explainer video: clean bold dark outlines, soft cel shading, rounded shapes, deep navy and teal colour palette with warm orange accents. No text anywhere.",
+ "items": [
+  {
+   "name": "k01-city",
+   "seed": 100,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: a cheerful cartoon city at dusk where machines trade with each other: an electric car charger, a delivery robot, a small drone and weather sensors on lamp posts pass small shiny blue coins along glowing teal light trails. The gateway robot stands on a rooftop in the foreground with its antenna up."
+  },
+  {
+   "name": "k02-thief",
+   "seed": 101,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: on a rooftop at night, the gateway robot holds a small glowing wallet full of blue coins, while the masked thief sneaks up behind it on tiptoe with his empty sack and a little memory card in his hand."
+  },
+  {
+   "name": "k03-team",
+   "seed": 102,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the gateway robot stands proudly in the centre with its teal chip glowing brightly on its chest; next to it the wallet guardian robot stands with its shield; behind them a big night sky full of stars arranged like a constellation; the owner watches smiling from the side, holding a smartphone."
+  },
+  {
+   "name": "k04-press",
+   "seed": 103,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: close-up of the small yellow sensor on a field fence post pressing its own big orange button with a happy face; curved teal radio waves travel from the sensor across the field to the gateway robot on a farm building roof in the background."
+  },
+  {
+   "name": "k05-pay",
+   "seed": 104,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the gateway robot's chest chip glows teal and a small sealed envelope with a teal wax seal floats from it to the wallet guardian; the guardian looks at the envelope through a magnifying glass, nods, and hands one small shiny blue coin to a friendly little data-storage server building with blinking lights."
+  },
+  {
+   "name": "k06-hacked",
+   "seed": 105,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the gateway robot looks dizzy with glitching red eyes and tangled wires, hacked; it pushes a giant overflowing sack of blue coins towards the grinning masked thief, but the wallet guardian steps in between and blocks the sack firmly with its big teal shield; red sparks bounce off the shield."
+  },
+  {
+   "name": "k07-clone",
+   "seed": 106,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the masked thief proudly presents a copy of the gateway robot that he built from cardboard and tape; the copy has an empty dark hole where the glowing chip should be; the wallet guardian's round vault door stays firmly shut with a red light, and the guardian crosses its arms."
+  },
+  {
+   "name": "k08-limits",
+   "seed": 107,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the owner sits on a sofa and turns a big friendly dial on the smartphone; a stream of small golden coins flows from the phone and the wallet guardian writes the new rule into a glowing scroll with a feather pen; a small budget jar on the table is half full of blue coins."
+  },
+  {
+   "name": "k09-limit-hit",
+   "seed": 108,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the gateway robot politely offers one more blue coin to pay, but the budget jar next to the wallet guardian is completely full and glowing orange; the guardian gently raises its hand to say stop; the gateway robot shrugs and smiles."
+  },
+  {
+   "name": "k10-stolen",
+   "seed": 109,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the masked thief runs away at night carrying the gateway robot in his sack; in the corner the owner taps the smartphone; the gateway robot's chest chip turns grey and a big padlock closes over it; the robot's eyes become sleepy lines."
+  },
+  {
+   "name": "k11-restore",
+   "seed": 110,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: the gateway robot is back home on the rooftop at sunrise; the owner gives a thumbs up while holding the smartphone; the chip on the robot's chest glows bright teal again and the robot waves happily."
+  },
+  {
+   "name": "k12-fleet",
+   "seed": 111,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: two identical gateway robots stand on two different rooftops on the left and right; the yellow sensor between them presses its orange button; the radio waves reaching the right gateway are much bigger and brighter, and that gateway's chip glows as it pays one blue coin, while the left gateway just listens calmly."
+  },
+  {
+   "name": "k13-close",
+   "seed": 112,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/cast-a.png"
+   ],
+   "prompt": "Use the same character designs as in the reference image (the white box robot with the teal chip on its chest is the gateway; the yellow gadget with the orange button is the sensor; the navy safe robot with the star and the shield is the wallet guardian; the young engineer in the teal hoodie is the owner; the masked burglar is the thief). Wide 16:9 scene: all five characters together on a rooftop under a beautiful starry night sky: the gateway robot, the yellow sensor, the wallet guardian and the owner waving at the viewer, while the thief sulks in the background with his empty sack."
+  }
+ ]
+}

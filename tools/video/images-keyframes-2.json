@@ -1,0 +1,117 @@
+{
+ "style": "Flat 2D cartoon illustration in the style of a friendly animated explainer video: clean bold dark outlines, soft cel shading, rounded shapes, deep navy and teal colour palette with warm orange accents. No text anywhere.",
+ "items": [
+  {
+   "name": "k02-thief",
+   "seed": 202,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/gateway.png",
+    "media/video/stills/refs/thief.png"
+   ],
+   "prompt": "Reference images: image 1 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway); image 2 is the masked burglar in the black hoodie with a sack (the thief). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: on a city rooftop at night, the gateway robot stands on the left holding a small glowing wallet full of shiny blue coins and smiling; the masked thief sneaks up behind it from the right on tiptoe, holding a tiny memory card and an empty sack, with a mischievous grin. City lights in the background."
+  },
+  {
+   "name": "k03-team",
+   "seed": 203,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/gateway.png",
+    "media/video/stills/refs/guardian.png"
+   ],
+   "prompt": "Reference images: image 1 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway); image 2 is the navy safe-shaped robot with the star vault door and the teal shield (the wallet guardian). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: the gateway robot stands in the centre-left with the chip on its chest glowing very brightly; the wallet guardian robot stands next to it on the right holding its shield; above them a big night sky full of stars connected like a constellation. Both look confident and friendly."
+  },
+  {
+   "name": "k05-pay",
+   "seed": 205,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/gateway.png",
+    "media/video/stills/refs/guardian.png"
+   ],
+   "prompt": "Reference images: image 1 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway); image 2 is the navy safe-shaped robot with the star vault door and the teal shield (the wallet guardian). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: on the left the gateway robot's chest chip glows and a small sealed envelope with a teal wax seal floats from it towards the wallet guardian in the middle; the guardian checks the envelope through a big magnifying glass and with its other hand passes one shiny blue coin to a small friendly data-storage server cabinet with blinking lights on the right."
+  },
+  {
+   "name": "k07-clone",
+   "seed": 207,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/guardian.png",
+    "media/video/stills/refs/thief.png"
+   ],
+   "prompt": "Reference images: image 1 is the navy safe-shaped robot with the star vault door and the teal shield (the wallet guardian); image 2 is the masked burglar in the black hoodie with a sack (the thief). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: the masked thief proudly presents a wobbly copy of a white box robot that he built from cardboard and tape; the copy has an empty dark hole on its chest where a glowing chip should be; on the right the wallet guardian stands in front of a big round vault door that stays firmly shut with a red light, and it crosses its arms and shakes its head."
+  },
+  {
+   "name": "k09-limit-hit",
+   "seed": 209,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/gateway.png",
+    "media/video/stills/refs/guardian.png"
+   ],
+   "prompt": "Reference images: image 1 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway); image 2 is the navy safe-shaped robot with the star vault door and the teal shield (the wallet guardian). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: the gateway robot politely holds out one shiny blue coin to pay; next to the wallet guardian stands a glass budget jar that is completely full of coins and glowing orange; the guardian gently raises one hand to say stop; the gateway robot shrugs with a small smile."
+  },
+  {
+   "name": "k10-stolen",
+   "seed": 210,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/owner.png",
+    "media/video/stills/refs/thief.png",
+    "media/video/stills/refs/gateway.png"
+   ],
+   "prompt": "Reference images: image 1 is the young engineer in the teal hoodie with a smartphone (the owner); image 2 is the masked burglar in the black hoodie with a sack (the thief); image 3 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: at night the masked thief runs away to the right carrying the gateway robot on his back in his sack, only the robot's head sticking out; on the left the owner calmly taps the smartphone; the chip on the robot's chest has turned grey with a big closed padlock over it and the robot's eyes are sleepy lines."
+  },
+  {
+   "name": "k11-restore",
+   "seed": 211,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/gateway.png",
+    "media/video/stills/refs/owner.png"
+   ],
+   "prompt": "Reference images: image 1 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway); image 2 is the young engineer in the teal hoodie with a smartphone (the owner). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: on a rooftop at sunrise the gateway robot is back home; the owner gives a thumbs up while holding the smartphone; the chip on the robot's chest glows bright teal again and the robot waves happily. Warm orange morning sky."
+  },
+  {
+   "name": "k12-fleet",
+   "seed": 212,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/gateway.png",
+    "media/video/stills/refs/sensor.png"
+   ],
+   "prompt": "Reference images: image 1 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway); image 2 is the small round yellow gadget with the orange button (the sensor). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: two copies of the same gateway robot stand on two rooftops, one far on the left and one on the right; the small yellow sensor stands on a lamp post close to the right rooftop and presses its orange button; big bright radio waves reach the right gateway, whose chip glows as it hands over one blue coin, while only faint thin waves reach the left gateway, which just listens calmly."
+  },
+  {
+   "name": "k06-hacked",
+   "seed": 206,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/gateway.png",
+    "media/video/stills/refs/guardian.png",
+    "media/video/stills/refs/thief.png"
+   ],
+   "prompt": "Reference images: image 1 is the small white box robot with the antenna, teal eyes and the glowing teal chip on its chest (the gateway); image 2 is the navy safe-shaped robot with the star vault door and the teal shield (the wallet guardian); image 3 is the masked burglar in the black hoodie with a sack (the thief). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: the gateway robot on the left looks dizzy with glitching red eyes and tangled loose wires, hacked; it pushes a giant overflowing sack of shiny blue coins towards the grinning masked thief on the right, but the wallet guardian steps in between and blocks the sack firmly with its big teal shield; red sparks bounce off the shield."
+  },
+  {
+   "name": "k08-limits",
+   "seed": 208,
+   "width": 1280,
+   "height": 720,
+   "refs": [
+    "media/video/stills/refs/owner.png",
+    "media/video/stills/refs/guardian.png"
+   ],
+   "prompt": "Reference images: image 1 is the young engineer in the teal hoodie with a smartphone (the owner); image 2 is the navy safe-shaped robot with the star vault door and the teal shield (the wallet guardian). Draw a brand-new wide 16:9 cartoon scene that keeps these exact character designs. Only these characters appear, each one exactly once; no other characters and no character lineup. Scene: in a cosy living room at night the owner sits on a sofa and turns a big glowing dial on the smartphone; a stream of small golden coins flows from the phone towards the wallet guardian, who writes the new rule onto a glowing scroll with a feather pen; a small glass budget jar on the coffee table is half full of blue coins."
+  }
+ ]
+}

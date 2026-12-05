@@ -1,0 +1,96 @@
+{
+ "style": "Smooth 2D cartoon animation in the same flat illustrated style as the start image: clean bold outlines, flat colours, consistent character designs, gentle camera movement. No text.",
+ "items": [
+  {
+   "name": "k01-city",
+   "image": "media/video/stills/k01-city.png",
+   "seconds": 6,
+   "seed": 300,
+   "prompt": "Slow camera push into the city. Machines pass small blue coins to each other along the glowing trails, the drone flies by, lights twinkle."
+  },
+  {
+   "name": "k02-thief",
+   "image": "media/video/stills/k02-thief.png",
+   "seconds": 7,
+   "seed": 301,
+   "prompt": "The thief tiptoes closer behind the happy gateway robot, waving the tiny memory card, grinning."
+  },
+  {
+   "name": "k03-team",
+   "image": "media/video/stills/k03-team.png",
+   "seconds": 10,
+   "seed": 302,
+   "prompt": "The chip on the gateway robot's chest pulses with teal light, the stars of the constellation twinkle, the guardian raises its shield proudly."
+  },
+  {
+   "name": "k04-press",
+   "image": "media/video/stills/k04-press.png",
+   "seconds": 10,
+   "seed": 303,
+   "prompt": "The yellow sensor presses its orange button, radio waves ripple across the field to the gateway robot, which turns its head to listen."
+  },
+  {
+   "name": "k05-pay",
+   "image": "media/video/stills/k05-pay.png",
+   "seconds": 10,
+   "seed": 304,
+   "prompt": "The sealed envelope floats from the gateway robot to the guardian, the guardian looks through the magnifying glass, nods, and passes the blue coin to the server cabinet, whose lights blink happily."
+  },
+  {
+   "name": "k06-hacked",
+   "image": "media/video/stills/k06-hacked.png",
+   "seconds": 10,
+   "seed": 306,
+   "prompt": "The hacked robot's red eyes glitch and flicker as it pushes the heavy sack, the guardian holds its shield firm, red sparks bounce off, the thief's grin turns into surprise."
+  },
+  {
+   "name": "k07-clone",
+   "image": "media/video/stills/k07-clone.png",
+   "seconds": 10,
+   "seed": 307,
+   "prompt": "The thief pushes the wobbly cardboard robot towards the vault door, the red light blinks, the guardian shakes its head slowly, a piece of tape falls off the copy."
+  },
+  {
+   "name": "k08-limits",
+   "image": "media/video/stills/k08-limits.png",
+   "seconds": 10,
+   "seed": 308,
+   "prompt": "The owner turns the glowing dial on the phone, golden coins stream towards the guardian, who writes on the glowing scroll with the feather pen."
+  },
+  {
+   "name": "k09-limit-hit",
+   "image": "media/video/stills/k09-limit-hit.png",
+   "seconds": 7,
+   "seed": 309,
+   "prompt": "The gateway robot holds out the coin, the full jar glows orange, the guardian raises its hand to say stop, the robot shrugs."
+  },
+  {
+   "name": "k10-stolen",
+   "image": "media/video/stills/k10-stolen.png",
+   "seconds": 7,
+   "seed": 310,
+   "prompt": "The thief runs off with the sack, the owner taps the phone, the chip on the robot's chest fades to grey and the padlock clicks shut."
+  },
+  {
+   "name": "k11-restore",
+   "image": "media/video/stills/k11-restore.png",
+   "seconds": 5,
+   "seed": 311,
+   "prompt": "The sun rises, the chip on the robot's chest lights up teal again, the robot waves and the owner gives a thumbs up."
+  },
+  {
+   "name": "k12-fleet",
+   "image": "media/video/stills/k12-fleet.png",
+   "seconds": 9,
+   "seed": 312,
+   "prompt": "The sensor presses its button, radio waves spread to both rooftops, strong ones reach the right robot whose chip glows as it pays, the left robot just listens."
+  },
+  {
+   "name": "k13-close",
+   "image": "media/video/stills/k13-close.png",
+   "seconds": 10,
+   "seed": 314,
+   "prompt": "The characters wave at the viewer under the starry sky, the stars twinkle, the thief sulks with his empty sack."
+  }
+ ]
+}

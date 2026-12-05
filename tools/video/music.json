@@ -1,0 +1,6 @@
+[
+  {"name": "bed-a", "seconds": 170, "bpm": 108, "key": "C major", "seed": 7,
+   "tags": "Light, optimistic instrumental background music for an animated tech explainer video: playful plucked synths, soft marimba, warm pads, gentle muted electric guitar, soft modern beat with light claps, steady and unobtrusive, sits under a voice-over, no vocals"},
+  {"name": "bed-b", "seconds": 170, "bpm": 100, "key": "D major", "seed": 21,
+   "tags": "Calm, curious instrumental lo-fi electronic background music for a friendly cartoon explainer: warm Rhodes piano, soft synth bass, light glockenspiel melody, relaxed hip-hop beat with brushed hi-hats, positive and clean, sits under a voice-over, no vocals"}
+]
