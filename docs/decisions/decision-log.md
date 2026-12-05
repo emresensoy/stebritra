@@ -89,3 +89,22 @@ its `TTN_DEVICE_IDS`, and its wallet pays for every sensor on its `ttnDeviceIds`
 (`device:register --ttn a,b`). Presses, counters, de-duplication and downlinks are per TTN end device;
 a new devAddr of a device starts a new session like a smaller fCnt. Fleet arbitration is unchanged:
 per uplink, among fleet gateways only. First second sensor: `nucleo-wl55-b3` (NUCLEO-WL55JC1).
+
+## D-026 Fleet in the service, one payment per press, reception in the panel (2026-12-05)
+
+Decision (owner): with a third gateway (a reused Helium miner, "Gateway Bobcat") the fleet list in
+every `gateway.env` was fragile. Changing it meant stopping all daemons together, and one daemon
+that could not be reached (a dropped tunnel) blocked the change.
+
+- Fleet membership moves to the service: `Device.ttnGatewayId` (`device:register --gateway`). Daemons
+  read `GET /v1/fleet` at start and every minute. The fleet of a sensor is every registered wallet
+  serving it with a gateway id. `TTN_GATEWAY_ID` / `FLEET_GATEWAY_IDS` are refused at start.
+- The service pays a press at most once, whatever the daemons decide. A press is
+  `ttnDeviceId | counter | receivedAt` (TTN's receive time, identical in every daemon's copy of the
+  uplink; a sensor reboot restarts the counter, not the time). An invoice claims the press when it is
+  marked pending (unique `Invoice.pressKey`) and frees it on reopen. A second claim gets 409
+  `duplicate_press` before anything is sent, and that daemon stays silent on the radio, so the
+  payer's downlink is not replaced.
+- The paying gateway sends the uplink's receivers with the record (`reception`). The owner panel shows
+  them under each payment: fleet gateways by wallet name with RSSI, the payer marked, other gateways
+  only counted (their TTN ids are not published).

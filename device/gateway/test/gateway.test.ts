@@ -571,8 +571,8 @@ const GW_THREE = "emre-gateway-ucuncu";
 const members = [GW_ONE, GW_THREE];
 /** Two daemons (each with its own fakes) subscribed to the same TTN device. */
 function fleetPair(o: Opts = {}) {
-  const one = setup({ ...o, fleet: { self: GW_ONE, members }, logLines: [] });
-  const three = setup({ ...o, fleet: { self: GW_THREE, members }, logLines: [] });
+  const one = setup({ ...o, fleet: () => ({ self: GW_ONE, members }), logLines: [] });
+  const three = setup({ ...o, fleet: () => ({ self: GW_THREE, members }), logLines: [] });
   return { one, three, logsOne: () => one.logLines, logsThree: () => three.logLines };
 }
 /** The same MQTT message reaches both daemons. */
@@ -722,4 +722,55 @@ test("fleet mode off: every press is handled whatever rx_metadata says", async (
   await t.gw.handle(uplink(T2, { rxMetadata: [] }));
   assert.equal(t.relays.length, 1);
   assert.ok(!t.logLines.some((l) => l.includes("fleet arbitration")));
+});
+
+// --- D-026: fleet from the service, one payment per press, reception ---
+
+test("fleet lookup is asked per press: a sensor's own fleet decides; no fleet for a sensor = handle it", async () => {
+  const seen: string[] = [];
+  const s = setup({
+    logLines: [],
+    fleet: (dev) => {
+      seen.push(dev);
+      return dev === "heltec-ab02s" ? { self: GW_ONE, members } : undefined;
+    },
+  });
+  // heltec-ab02s: gateway three received it better → not handled here.
+  assert.equal(await s.gw.handle(uplink(T1, { rxMetadata: rxBoth(-90, -50) })), undefined);
+  // Another sensor, outside any fleet → handled.
+  const out = await s.gw.handle(uplink(T1, { deviceId: "nucleo-wl55-b3", rxMetadata: rxBoth(-90, -50) }));
+  assert.equal(out!.result, Result.Paid);
+  assert.deepEqual(seen, ["heltec-ab02s", "nucleo-wl55-b3"]);
+});
+
+test("duplicate_press from the service: another gateway pays; no downlink, the press is not paid again", async () => {
+  const s = setup({ logLines: [], relay: { ok: false, status: 409, result: Result.Error, reason: "duplicate_press", txHash } });
+  const out = await s.gw.handle(uplink(T1));
+  assert.equal(out!.reason, "duplicate_press");
+  await new Promise((res) => setImmediate(res));
+  assert.deepEqual(s.published, []);
+  assert.ok(s.logLines.some((l) => l.includes("press paid by another gateway")));
+  // A later frame of the same press is ignored (no second quote, no answer).
+  assert.equal(await s.gw.handle(uplink(T1)), undefined);
+  assert.equal(s.calls.filter((c) => c.startsWith("quote")).length, 1);
+  assert.deepEqual(s.published, []);
+});
+
+test("the record carries the receivers, best entry per gateway, best first", async () => {
+  const s = setup();
+  await s.gw.handle(
+    uplink(T1, {
+      rxMetadata: [
+        { gatewayId: "office-gw", rssi: -60, snr: undefined },
+        { gatewayId: GW_ONE, rssi: -90, snr: 2 },
+        { gatewayId: GW_ONE, rssi: -70, snr: 4 },
+        { gatewayId: "packetbroker", rssi: undefined, snr: 1 },
+      ],
+    }),
+  );
+  assert.deepEqual(s.relays[0]!.record!.reception, [
+    { gatewayId: "office-gw", rssi: -60 },
+    { gatewayId: GW_ONE, rssi: -70, snr: 4 },
+    { gatewayId: "packetbroker", snr: 1 },
+  ]);
 });

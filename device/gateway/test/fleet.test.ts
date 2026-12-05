@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { arbitrate, compareRx } from "../src/fleet.ts";
+import pino from "pino";
+import { arbitrate, compareRx, FleetSource, type FleetView } from "../src/fleet.ts";
 import type { RxMetadata } from "../src/ttn.ts";
 
 const ONE = "emre-gateway-one";
@@ -76,4 +77,21 @@ test("arbitrate: own gateway absent → not_received; no fleet gateway → not_r
 test("arbitrate: a fleet of one handles every press it received", () => {
   assert.equal(arbitrate([rx(ONE, -120), rx("other-gw", -40)], [ONE], ONE).decision, "mine");
   assert.equal(arbitrate([rx("other-gw", -40)], [ONE], ONE).decision, "not_received");
+});
+
+test("FleetSource: per-sensor members, off when self is null, keeps the last view on a failed refresh", async () => {
+  const lines: string[] = [];
+  const log = pino({ level: "info" }, { write: (l: string) => void lines.push(l) });
+  let next: Promise<FleetView> = Promise.resolve({ self: ONE, sensors: { "heltec-ab02s": [ONE, THREE] } });
+  const src = new FleetSource({ self: null, sensors: {} }, () => next, log);
+  assert.equal(src.forDevice("heltec-ab02s"), undefined);
+  await src.refresh();
+  assert.deepEqual(src.forDevice("heltec-ab02s"), { self: ONE, members: [ONE, THREE] });
+  // A sensor the view does not list: alone in its fleet (handled when this gateway receives it).
+  assert.deepEqual(src.forDevice("other-sensor"), { self: ONE, members: [ONE] });
+  assert.ok(lines.some((l) => l.includes("fleet changed")));
+  next = Promise.reject(new Error("fleet: timeout"));
+  await src.refresh();
+  assert.deepEqual(src.forDevice("heltec-ab02s"), { self: ONE, members: [ONE, THREE] });
+  assert.ok(lines.some((l) => l.includes("fleet refresh failed")));
 });

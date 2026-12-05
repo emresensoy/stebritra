@@ -77,13 +77,21 @@ Paid records and blocked relay attempts, newest first. `limit` is 1–100 (defau
     { "kind": "blocked", "id": "uuid", "at": "ISO-8601", "to": "G…", "amount": "500000000",
       "result": 3, "reason": "PayeeNotAllowed", "txHash": null, "invoiceId": null, "counter": 3 },
     { "kind": "paid", "id": "uuid", "at": "ISO-8601", "to": "G… (data hub)", "amount": "500000",
-      "result": 0, "reason": "Paid", "txHash": "hex", "invoiceId": "uuid", "counter": 2 }
+      "result": 0, "reason": "Paid", "txHash": "hex", "invoiceId": "uuid", "counter": 2,
+      "ttnDeviceId": "heltec-ab02s",
+      "reception": [
+        { "gateway": "Gateway 1 (HT-M2808)", "rssi": -17, "snr": 11.2, "paid": true },
+        { "gateway": null, "rssi": -98, "snr": -3, "paid": false }
+      ] }
   ]
 }
 ```
 
 - `paid` items are the stored records (`DataRecord`) with their invoice's recipient and amount.
-  Relayed payments without an invoice are not listed.
+  Relayed payments without an invoice are not listed. `reception` lists the gateways that received
+  the press, best first, as the paying gateway reported them (D-026): `gateway` is the registered
+  wallet's name for a fleet gateway and null for any other gateway (its TTN id is not shown);
+  `paid` marks this wallet's own gateway. `reception` is null for records without it.
 - `blocked` items come from table `RelayAttempt`. The relay writes one row for every 422 answer
   (codes and reasons as in `gateway-api.md`). A payment the gateway's preflight refused is added
   when the gateway reports it and the service has re-checked it (`POST /v1/data/declined`).

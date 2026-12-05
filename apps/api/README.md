@@ -96,8 +96,11 @@ The invoice is marked `pending` with the signed transaction's hash before sendin
 Register a device wallet (reads `key()` and `info()` from the chain, read-only):
 
 ```sh
-pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s --name "HT-M2808 gateway"
+pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s,nucleo-wl55-b3 --name "HT-M2808 gateway" --gateway emre-gateway-one
 ```
+
+`--gateway` (the board's TTN gateway id) puts the wallet in the fleet of its sensors (D-026);
+`--gateway -` takes it out.
 
 E2E tests mock the RPC. A live testnet test deploys its own throwaway wallet (build the contract
 first): `STEBRITRA_LIVE_TESTS=1 DATABASE_URL=…_test… pnpm test:e2e test/datahub.live.e2e-spec.ts`.

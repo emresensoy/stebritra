@@ -22,6 +22,13 @@ export interface QuoteInput {
   bytes: number;
 }
 
+/** One gateway's reception of the uplink (TTN rx_metadata), as the paying gateway saw it. */
+export interface ReceptionInput {
+  gatewayId: string;
+  rssi?: number | null;
+  snr?: number | null;
+}
+
 export interface RecordInput {
   ttnDeviceId: string;
   counter: number;
@@ -29,6 +36,15 @@ export interface RecordInput {
   lon?: number | null;
   fix: boolean;
   receivedAt: string;
+  reception?: ReceptionInput[];
+}
+
+/**
+ * Identity of one press across gateways (D-026). Every fleet daemon gets the same TTN message, so
+ * the same sensor, counter and TTN receive time; a reboot restarts the counter but not the time.
+ */
+export function pressKey(r: Pick<RecordInput, 'ttnDeviceId' | 'counter' | 'receivedAt'>): string {
+  return `${r.ttnDeviceId}|${r.counter}|${new Date(r.receivedAt).toISOString()}`;
 }
 
 export interface RelayInput {
@@ -131,6 +147,8 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
     if (input.invoiceId) {
       const early = await this.network(() => this.invoiceGate(input.invoiceId!, p));
       if (early) return early;
+      // Cheap early answer; the unique pressKey in markPending is what makes it race-free.
+      if (input.record) await this.refuseDuplicatePress(input.invoiceId, pressKey(input.record));
     }
 
     const latestLedger = await this.network(() => this.relayer.latestLedger());
@@ -320,25 +338,46 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
     return res;
   }
 
+  /** Claims the press with the invoice before anything is sent: a second claim fails on the unique pressKey. */
   private async markPending(id: string, txHash: string, txExpiresAt: Date, entryHash: string, record: RecordInput | undefined) {
-    const { count } = await this.prisma.invoice.updateMany({
-      where: { id, status: { in: ['open', 'expired', 'pending'] } },
-      data: {
-        status: 'pending',
-        txHash,
-        txExpiresAt,
-        entryHash,
-        pendingRecord: record ? (record as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
-      },
-    });
+    const key = record ? pressKey(record) : null;
+    let count: number;
+    try {
+      ({ count } = await this.prisma.invoice.updateMany({
+        where: { id, status: { in: ['open', 'expired', 'pending'] } },
+        data: {
+          status: 'pending',
+          txHash,
+          txExpiresAt,
+          entryHash,
+          pendingRecord: record ? (record as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
+          pressKey: key,
+        },
+      }));
+    } catch (e) {
+      if (key && isUniqueViolation(e)) {
+        await this.refuseDuplicatePress(id, key);
+        throw httpError(HttpStatus.CONFLICT, 'duplicate_press');
+      }
+      throw e;
+    }
     if (count !== 1) throw new Error(`invoice ${id} could not be marked pending`);
   }
 
   private async reopen(id: string, txHash: string) {
     await this.prisma.invoice.updateMany({
       where: { id, status: 'pending', txHash },
-      data: { status: 'open', txHash: null, txExpiresAt: null, entryHash: null, pendingRecord: Prisma.DbNull },
+      data: { status: 'open', txHash: null, txExpiresAt: null, entryHash: null, pendingRecord: Prisma.DbNull, pressKey: null },
     });
+  }
+
+  /**
+   * 409 `duplicate_press` when another invoice (another gateway of the fleet) is already paying or
+   * has paid this press. Carries that payment's hash; the caller sends no answer to the sensor.
+   */
+  private async refuseDuplicatePress(invoiceId: string, key: string): Promise<void> {
+    const other = await this.prisma.invoice.findFirst({ where: { pressKey: key, id: { not: invoiceId } }, select: { txHash: true } });
+    if (other) throw httpError(HttpStatus.CONFLICT, 'duplicate_press', other.txHash ? { txHash: other.txHash } : {});
   }
 
   /**
@@ -412,6 +451,7 @@ export class DatahubService implements OnModuleInit, OnModuleDestroy {
               lon: s.record.lon ?? null,
               fix: s.record.fix,
               receivedAt: new Date(s.record.receivedAt),
+              reception: s.record.reception?.length ? (s.record.reception as unknown as Prisma.InputJsonValue) : Prisma.DbNull,
               invoiceId: s.invoice.id,
               txHash: s.txHash,
             },

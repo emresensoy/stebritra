@@ -21,6 +21,15 @@ export interface WalletView {
   readAt: string;
 }
 
+/** One gateway's reception of a paid press; `gateway` is null for a gateway outside the fleet. */
+export interface Reception {
+  gateway: string | null;
+  rssi: number | null;
+  snr: number | null;
+  /** This wallet's own gateway: the one that paid. */
+  paid: boolean;
+}
+
 export interface ActivityItem {
   kind: "paid" | "blocked";
   id: string;
@@ -32,6 +41,9 @@ export interface ActivityItem {
   txHash: string | null;
   invoiceId: string | null;
   counter: number | null;
+  /** Paid items: the sensor and the gateways that received the press, best first (null: not reported). */
+  ttnDeviceId?: string;
+  reception?: Reception[] | null;
 }
 
 export type OwnerAction =

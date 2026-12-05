@@ -362,10 +362,10 @@ describe('data hub: quote, relay, records (e2e)', () => {
       });
 
       it('unknown after its time bound: back to open and paid with a new transaction', async () => {
-        const { q, txHash } = await pendingQuote(33);
+        const { q, txHash } = await pendingQuote(39);
         await prisma.invoice.update({ where: { id: q.invoiceId }, data: { txExpiresAt: new Date(Date.now() - 60_000) } });
         fake.getTransaction.mockResolvedValueOnce({ status: 'NOT_FOUND' }).mockResolvedValue({ status: 'SUCCESS', ledger: LATEST + 4 });
-        const res = await relayFor(q, 33, 200);
+        const res = await relayFor(q, 39, 200);
         expect(res.body.txHash).not.toBe(txHash);
         expect(fake.sendTransaction).toHaveBeenCalledTimes(1);
       });
@@ -492,6 +492,76 @@ describe('data hub: quote, relay, records (e2e)', () => {
       } finally {
         resetLimits(app);
       }
+    });
+  });
+
+  describe('fleet (D-026): membership, one payment per press, reception', () => {
+    const PEER = randomContractId();
+    const PEER_KEY = newP256Key();
+    const LONE = randomContractId();
+    const at = '2026-12-05T09:30:00.123456789Z';
+
+    beforeAll(async () => {
+      await prisma.device.update({ where: { walletId: WALLET }, data: { ttnGatewayId: 'gw-alpha' } });
+      await prisma.device.create({ data: { walletId: PEER, ttnDeviceIds: [TTN], publicKey: PEER_KEY.publicKeySec1.toString('hex'), name: 'Gateway Beta', ttnGatewayId: 'gw-beta' } });
+      await prisma.device.create({ data: { walletId: LONE, ttnDeviceIds: [TTN], publicKey: PEER_KEY.publicKeySec1.toString('hex'), name: 'No fleet' } });
+    });
+    afterAll(async () => {
+      await prisma.device.update({ where: { walletId: WALLET }, data: { ttnGatewayId: null } });
+    });
+
+    async function pay(wallet: string, key: typeof DEVICE.privateKey, rec: object, expect: number) {
+      const q = await quote(wallet);
+      const authEntry = await makeEntry({ wallet, to: q.payTo, amount: BigInt(q.amount), expirationLedger: LATEST + 60, p256Key: key });
+      return http.post('/v1/relay').send({ authEntry, invoiceId: q.invoiceId, record: rec }).expect(expect);
+    }
+
+    it('GET /v1/fleet: the gateways of every wallet serving each of this wallet’s sensors', async () => {
+      const res = await http.get('/v1/fleet').query({ wallet: WALLET }).expect(200);
+      expect(res.body).toEqual({ wallet: WALLET, self: 'gw-alpha', sensors: { [TTN]: ['gw-alpha', 'gw-beta'], 'second-sensor': ['gw-alpha'] } });
+      await http.get('/v1/fleet').query({ wallet: LONE }).expect(200, { wallet: LONE, self: null, sensors: {} });
+      await http.get('/v1/fleet').query({ wallet: OTHER_WALLET }).expect(404, { error: 'unknown_wallet' });
+      await http.get('/v1/fleet').query({ wallet: 'nope' }).expect(400);
+    });
+
+    it('a press paid by one wallet is refused for any other wallet before anything is sent', async () => {
+      const rec = { ...record(70), receivedAt: at };
+      const first = await pay(WALLET, DEVICE.privateKey, rec, 200);
+      fake.sendTransaction.mockClear();
+      const dup = await pay(PEER, PEER_KEY.privateKey, rec, 409);
+      expect(dup.body).toEqual({ error: 'duplicate_press', txHash: first.body.txHash });
+      expect(fake.sendTransaction).not.toHaveBeenCalled();
+      await expect(prisma.dataRecord.count({ where: { counter: 70, ttnDeviceId: TTN } })).resolves.toBe(1);
+      // Same counter after a sensor reboot: another TTN receive time, so another press.
+      await pay(PEER, PEER_KEY.privateKey, { ...rec, receivedAt: '2026-12-05T09:45:00Z' }, 200);
+    });
+
+    it('concurrent relays of one press by two wallets: exactly one is paid', async () => {
+      const rec = { ...record(71), receivedAt: at };
+      const [a, b] = await Promise.all([pay(WALLET, DEVICE.privateKey, rec, 200).catch((e) => e), pay(PEER, PEER_KEY.privateKey, rec, 200).catch((e) => e)]);
+      const codes = [a, b].map((r) => (r instanceof Error ? 409 : 200)).sort((x, y) => x - y);
+      expect(codes).toEqual([200, 409]);
+      await expect(prisma.dataRecord.count({ where: { counter: 71, ttnDeviceId: TTN } })).resolves.toBe(1);
+      await expect(prisma.invoice.count({ where: { status: 'paid', pressKey: { startsWith: `${TTN}|71|` } } })).resolves.toBe(1);
+    });
+
+    it('stores the reception; the activity names fleet gateways, marks the payer and hides other gateway ids', async () => {
+      const reception = [
+        { gatewayId: 'gw-alpha', rssi: -17, snr: 11.2 },
+        { gatewayId: 'someone-elses-gw', rssi: -98, snr: -3 },
+        { gatewayId: 'gw-beta', rssi: -110 },
+      ];
+      await pay(WALLET, DEVICE.privateKey, { ...record(72), receivedAt: at, reception }, 200);
+      const res = await http.get(`/v1/wallets/${WALLET}/activity`).query({ limit: 50 }).expect(200);
+      const item = res.body.items.find((i: { counter: number }) => i.counter === 72);
+      expect(item).toMatchObject({ kind: 'paid', ttnDeviceId: TTN });
+      expect(item.reception).toEqual([
+        { gateway: 'HT-M2808 gateway', rssi: -17, snr: 11.2, paid: true },
+        { gateway: null, rssi: -98, snr: -3, paid: false },
+        { gateway: 'Gateway Beta', rssi: -110, snr: null, paid: false },
+      ]);
+      expect(JSON.stringify(res.body)).not.toContain('someone-elses-gw');
+      await pay(WALLET, DEVICE.privateKey, { ...record(73), receivedAt: at, reception: [{ gatewayId: 'Bad Id' }] }, 400);
     });
   });
 

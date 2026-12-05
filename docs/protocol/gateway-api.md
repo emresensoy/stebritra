@@ -11,9 +11,11 @@ authenticates itself: only the chip can produce it, and the wallet contract enfo
 ## Registered devices
 
 Table `Device`: `walletId` (C-address), `ttnDeviceIds` (the TTN end devices, i.e. sensors, the
-wallet pays for), `publicKey` (from the wallet's `key()`), `ownerUserId`, `name`, `createdAt`.
+wallet pays for), `ttnGatewayId` (TTN id of the board that holds the key; null when the wallet is
+in no fleet), `publicKey` (from the wallet's `key()`), `ownerUserId`, `name`, `createdAt`.
 Register a wallet, or replace its sensor list, with
-`pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s,nucleo-wl55-b3 --name "HT-M2808 gateway"`.
+`pnpm --filter @stebritra/api device:register -- --wallet C… --ttn heltec-ab02s,nucleo-wl55-b3 --name "HT-M2808 gateway" --gateway emre-gateway-one`
+(`--gateway -` clears the gateway id; without `--gateway` the stored one is kept).
 The command reads `key()` and `info()` from the chain. It refuses a revoked key and a wallet whose
 token is not the configured USDC SAC. Only wallets in this table can use `/v1/relay`.
 
@@ -23,7 +25,7 @@ Rate limits (per API process):
 - relay: 30 per minute per IP, and 30 per hour per wallet;
 - declined report: 30 per minute per IP, and 20 per hour per wallet (below the relay's 30, so
   declined reports can never fill the 60-per-hour `RelayAttempt` cap and hide relay refusals);
-- `GET /v1/data`: 120 per minute per IP.
+- `GET /v1/data` and `GET /v1/fleet`: 120 per minute per IP (shared).
 
 ## 1. Quote: `POST /v1/data/quote`
 
@@ -58,11 +60,26 @@ Request:
 {
   "authEntry": "base64 XDR SorobanAuthorizationEntry, signed by the device",
   "invoiceId": "uuid (optional)",
-  "record": { "ttnDeviceId": "heltec-ab02s", "counter": 17, "lat": 0, "lon": 0, "fix": false, "receivedAt": "ISO-8601" }
+  "record": {
+    "ttnDeviceId": "heltec-ab02s", "counter": 17, "lat": 0, "lon": 0, "fix": false, "receivedAt": "ISO-8601",
+    "reception": [{ "gatewayId": "emre-gateway-one", "rssi": -17, "snr": 11.2 }]
+  }
 }
 ```
 `record` is required when `invoiceId` is set: the invoice buys storage of that record. Without an
 invoice, `record` is optional and is not stored. `lat`/`lon` may be null or omitted.
+`receivedAt` is TTN's receive time of the uplink, copied unchanged from the TTN message.
+`reception` (optional, at most 16) lists the gateways in the uplink's `rx_metadata`, best first:
+TTN gateway id, `rssi` (dBm) and `snr` (dB), each optional. It is stored with the record for the
+owner panel (`owner-api.md`, activity).
+
+**One payment per press (D-026).** A press is `ttnDeviceId | counter | receivedAt`. Every fleet
+daemon gets the same TTN message, so they all send the same three values; a sensor reboot restarts
+the counter but changes `receivedAt`. An invoice claims its press when it is marked pending (unique
+in the database) and gives it back when it is reopened. A relay for a press that another invoice
+(of any wallet) is paying or has paid gets 409 `duplicate_press`, with that payment's `txHash` when
+known, before anything is sent. The gateway then sends no answer to the sensor: the paying gateway
+does.
 
 The service checks, in this order, and stops at the first failure:
 1. The entry itself, without the chain (400 `invalid_entry`). The entry must have:
@@ -161,6 +178,8 @@ Other errors:
 - 400 `invalid_entry` with a `detail` field, when the entry fails validation or does not match
   the invoice or device. A malformed body is a plain 400;
 - 404 `unknown_wallet` / `unknown_invoice`;
+- 409 `duplicate_press` (with the paying `txHash` when known): another invoice pays or paid this
+  press (see above);
 - 409 `invoice_paid` (with the paying `txHash`) / `invoice_expired` / `invoice_pending` (with `txHash`).
   Two relays for the same invoice never both pay: exactly one gets 200, the other 409. Settling a
   confirmed transaction is idempotent (relay, retry and sweep may race; one writes, the rest see it paid);
@@ -170,6 +189,18 @@ Other errors:
   unknown;
 - 503 `relay_disabled` (no relayer account configured) / `datahub_disabled` / `busy` (relayer
   queue full; retry later).
+
+## Fleet: `GET /v1/fleet?wallet=C…`
+
+The gateways that arbitrate the wallet's presses (D-026). For each sensor of the wallet: the
+`ttnGatewayId` of every registered wallet that serves that sensor and has one, sorted.
+```json
+{ "wallet": "C…", "self": "emre-gateway-one",
+  "sensors": { "heltec-ab02s": ["emre-gateway-bobcat", "emre-gateway-one", "emre-gateway-ucuncu"] } }
+```
+`self` is null (and `sensors` empty) when the wallet has no gateway id: its daemon then handles
+every press it receives. 404 `unknown_wallet`, 400 for a malformed address. Public, like the
+wallet's activity.
 
 ## 3. Records: `GET /v1/data?wallet=C…&limit=50`
 
@@ -243,9 +274,9 @@ Other errors: 400 (malformed body), 429 `rate_limited`.
 ## Gateway flow (per LoRa uplink)
 
 1. TTN MQTT `v3/wl55-buton@ttn/devices/heltec-ab02s/up`, FPort 10, decode per `lora-payload.md`.
-2. Fleet arbitration (only when several SteBriTra gateways serve the sensor: `TTN_GATEWAY_ID` and
-   `FLEET_GATEWAY_IDS`, `device/gateway/README.md`). For a type 1 or 2 press, take the uplink's
-   `rx_metadata` entries of fleet gateways only and pick the best: highest `rssi`, then highest
+2. Fleet arbitration (when the wallet has a gateway id: the fleet of the press's sensor from
+   `GET /v1/fleet`, fetched at start and refreshed every minute; `device/gateway/README.md`). For a
+   type 1 or 2 press, take the uplink's `rx_metadata` entries of fleet gateways only and pick the best: highest `rssi`, then highest
    `snr`, then the smallest gateway id. Only that gateway continues with the steps below and pays
    from its own wallet; every other daemon does nothing for this press (no quote, no signature, no
    downlink, no declined report). All daemons see the same uplink, so they agree without talking to
@@ -261,7 +292,8 @@ Other errors: 400 (malformed body), 429 `rate_limited`.
    5. Call `relay` with the invoice and the record. On 502 with a `txHash`, or on 409
       `invoice_pending`, call `relay` again later with the same invoice and the **same**
       `authEntry`. The service resolves the stored transaction first. On 500 `not_recorded`, the
-      payment went through; report it as paid with that `txHash`.
+      payment went through; report it as paid with that `txHash`. On 409 `duplicate_press`,
+      another gateway pays this press: send no downlink.
 4. Type 2: build `transfer(wallet → attacker, amount × 10^4)` and sign it without `preflight`. Then
    call `relay` without an invoice. The expected answer is 422 `PayeeNotAllowed` or `OverPerTxLimit`.
    Build this entry **without a simulation**: a recording simulation fails before signing. It

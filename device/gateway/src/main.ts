@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import pino, { type Logger } from "pino";
 import { Chain } from "./chain.ts";
 import { loadConfig, type GatewayConfig } from "./config.ts";
+import { FleetSource } from "./fleet.ts";
 import { Gateway } from "./gateway.ts";
 import { ServiceClient } from "./service.ts";
 import { ChipSigner, SoftwareSigner, type Signer } from "./signer.ts";
@@ -61,6 +62,9 @@ async function main(): Promise<void> {
   await startupChecks({ chain, signer, devicePublicKey: cfg.DEVICE_PUBLIC_KEY, attacker: cfg.ATTACKER_ACCOUNT, wallet: cfg.WALLET_ID, log });
 
   const service = new ServiceClient({ baseUrl: cfg.SERVICE_URL, timeoutMs: cfg.SERVICE_TIMEOUT_MS, relayTimeoutMs: cfg.RELAY_TIMEOUT_MS });
+  // Without the service no press can be paid anyway; a failure here is fatal (systemd restarts).
+  const fleet = new FleetSource(await service.fleet(cfg.WALLET_ID), () => service.fleet(cfg.WALLET_ID), log);
+  setInterval(() => void fleet.refresh(), cfg.FLEET_REFRESH_SEC * 1000).unref();
   const ttn = new TtnClient({ host: cfg.TTN_HOST, port: cfg.TTN_PORT, appId: cfg.ttnAppFull, deviceIds: cfg.ttnDeviceIds, apiKey: cfg.TTN_API_KEY }, log);
   const gateway = new Gateway({
     settings: {
@@ -73,7 +77,7 @@ async function main(): Promise<void> {
       pressDeadlineMs: cfg.PRESS_DEADLINE_MS,
       acceptSimulated: cfg.ACCEPT_SIMULATED,
       dryRun: cfg.dryRun,
-      fleet: cfg.fleet,
+      fleet: (deviceId) => fleet.forDevice(deviceId),
     },
     chain,
     signer,
@@ -85,7 +89,7 @@ async function main(): Promise<void> {
     gateway.handle(up).catch((err) => log.error({ err: err instanceof Error ? err.message : String(err) }, "uplink handling failed"));
   });
   log.info(
-    { wallet: cfg.WALLET_ID, token: cfg.USDC_SAC, signer: signer.kind, devices: cfg.ttnDeviceIds, app: cfg.ttnAppFull, service: cfg.SERVICE_URL, dryRun: cfg.dryRun, fleet: cfg.fleet ?? "off" },
+    { wallet: cfg.WALLET_ID, token: cfg.USDC_SAC, signer: signer.kind, devices: cfg.ttnDeviceIds, app: cfg.ttnAppFull, service: cfg.SERVICE_URL, dryRun: cfg.dryRun, fleet: fleet.view.self === null ? "off" : fleet.view },
     "gateway started",
   );
 

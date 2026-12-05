@@ -23,11 +23,9 @@ const EnvSchema = z.object({
   TTN_API_KEY: z.string().min(1),
   /**
    * Fleet mode (several SteBriTra gateways receive the same sensor; the one with the strongest
-   * reception pays): this board's TTN gateway id, and the ids of all fleet gateways (comma-separated,
-   * this one included). Both unset (or empty): every press is handled. Checked in fleetConfig().
+   * reception pays) comes from the service (`GET /v1/fleet`, D-026), refreshed this often (seconds).
    */
-  TTN_GATEWAY_ID: z.string().trim().optional(),
-  FLEET_GATEWAY_IDS: z.string().trim().optional(),
+  FLEET_REFRESH_SEC: int(10, 3600, 60),
 
   // SteBriTra data service (gateway-api.md).
   SERVICE_URL: z.url().default("https://app.stebritra.com/api"),
@@ -81,19 +79,11 @@ const EnvSchema = z.object({
   LOG_LEVEL: z.enum(["trace", "debug", "info", "warn", "error", "fatal", "silent"]).default("info"),
 });
 
-/** Fleet mode settings: `self` is one of `members`. */
-export interface FleetConfig {
-  self: string;
-  members: string[];
-}
-
 export type GatewayConfig = z.infer<typeof EnvSchema> & {
   /** `<app>@<tenant>`: MQTT username and topic prefix. */
   ttnAppFull: string;
   /** TTN_DEVICE_IDS, parsed. */
   ttnDeviceIds: string[];
-  /** Undefined when fleet mode is off. */
-  fleet: FleetConfig | undefined;
   simSource: string;
   dryRun: boolean;
 };
@@ -102,6 +92,10 @@ export type GatewayConfig = z.infer<typeof EnvSchema> & {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { dryRun?: boolean } = {}): GatewayConfig {
   // Renamed: an old single-device setting must not be ignored silently.
   if (env.TTN_DEVICE_ID !== undefined) throw new Error("invalid configuration: TTN_DEVICE_ID was renamed to TTN_DEVICE_IDS (comma-separated)");
+  // Moved to the service (D-026): a local fleet list could differ from the other daemons'.
+  if (env.TTN_GATEWAY_ID !== undefined || env.FLEET_GATEWAY_IDS !== undefined) {
+    throw new Error("invalid configuration: TTN_GATEWAY_ID and FLEET_GATEWAY_IDS moved to the service (device:register --gateway); remove them");
+  }
   const input = { ...env, TTN_HOST: env.TTN_HOST ?? env.TTN_REGION_HOST };
   const parsed = EnvSchema.safeParse(input);
   if (!parsed.success) {
@@ -114,8 +108,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env, opts: { dryRun?
   const ttnAppFull = cfg.TTN_APP_ID.includes("@") ? cfg.TTN_APP_ID : `${cfg.TTN_APP_ID}@ttn`;
   const ttnDeviceIds = idList("TTN_DEVICE_IDS", cfg.TTN_DEVICE_IDS);
   if (ttnDeviceIds.length === 0) throw new Error("invalid configuration: TTN_DEVICE_IDS is empty");
-  const fleet = fleetConfig(cfg.TTN_GATEWAY_ID || undefined, cfg.FLEET_GATEWAY_IDS || undefined);
-  return { ...cfg, ttnAppFull, ttnDeviceIds, fleet, simSource: cfg.SIM_SOURCE_ACCOUNT, dryRun: opts.dryRun ?? false };
+  return { ...cfg, ttnAppFull, ttnDeviceIds, simSource: cfg.SIM_SOURCE_ACCOUNT, dryRun: opts.dryRun ?? false };
 }
 
 /** A comma-separated list of TTN ids: syntax checked, no empty or duplicate entries. */
@@ -128,25 +121,4 @@ function idList(name: string, list: string): string[] {
   }
   if (new Set(ids).size !== ids.length) throw new Error(`invalid configuration: ${name} has a duplicate entry`);
   return ids;
-}
-
-/** TTN_GATEWAY_ID / FLEET_GATEWAY_IDS: both unset, or both set with this gateway in the list. */
-function fleetConfig(self: string | undefined, list: string | undefined): FleetConfig | undefined {
-  if (self === undefined && list === undefined) return undefined;
-  const fail = (msg: string): never => {
-    throw new Error(`invalid configuration: ${msg}`);
-  };
-  const syntax = "lowercase letters, digits and dashes, 3-36 characters";
-  if (self === undefined || list === undefined) return fail("TTN_GATEWAY_ID and FLEET_GATEWAY_IDS must be set together");
-  if (!TTN_GATEWAY_ID_RE.test(self)) fail(`TTN_GATEWAY_ID is not a TTN gateway id (${syntax})`);
-  const members = list.split(",").map((id) => id.trim());
-  for (const id of members) {
-    if (id === "") fail("FLEET_GATEWAY_IDS has an empty entry");
-    if (!TTN_GATEWAY_ID_RE.test(id)) fail(`FLEET_GATEWAY_IDS: ${JSON.stringify(id)} is not a TTN gateway id (${syntax})`);
-  }
-  // TTS names every Packet Broker reception "packetbroker": it never stands for a fleet gateway.
-  if (members.includes("packetbroker")) fail("FLEET_GATEWAY_IDS must not contain packetbroker");
-  if (new Set(members).size !== members.length) fail("FLEET_GATEWAY_IDS has a duplicate entry");
-  if (!members.includes(self)) fail("FLEET_GATEWAY_IDS must include TTN_GATEWAY_ID");
-  return { self, members };
 }

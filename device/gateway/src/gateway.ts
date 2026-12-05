@@ -2,7 +2,7 @@
 import type { Logger } from "pino";
 import type { xdr } from "@stellar/stellar-sdk";
 import { ChainError, type PreflightOk, type PreflightRejected } from "./chain.ts";
-import { arbitrate } from "./fleet.ts";
+import { arbitrate, compareRx, type FleetMembership } from "./fleet.ts";
 import {
   baseToMilli,
   decodeUplink,
@@ -49,9 +49,10 @@ export interface GatewaySettings {
   dryRun: boolean;
   /**
    * Fleet mode: only the fleet gateway with the strongest reception handles a press
-   * (`arbitrate`). Undefined: every press is handled.
+   * (`arbitrate`). Asked per press (the service's view can change); undefined, or a lookup that
+   * answers undefined: every press is handled.
    */
-  fleet?: { self: string; members: readonly string[] } | undefined;
+  fleet?: ((deviceId: string) => FleetMembership | undefined) | undefined;
 }
 
 export interface GatewayDeps {
@@ -100,9 +101,26 @@ interface PressCtx {
 class DeadlineError extends Error {}
 
 const TELEMETRY_BYTES = 12;
+/** Relay refusal: another wallet already pays or paid this press (D-026). */
+const DUPLICATE_PRESS = "duplicate_press";
+/** At most this many receivers are reported with a record (the service accepts 16). */
+const MAX_RECEPTION = 16;
 
 /** Rounds to 6 decimals (the payload's precision) without float noise. */
 const e6 = (v: number) => Number((v / 1_000_000).toFixed(6));
+
+/** Receivers of the uplink, best entry per gateway, best first (for the owner panel). */
+function reception(up: TtnUplink): NonNullable<RelayRecord["reception"]> {
+  const best = new Map<string, TtnUplink["rxMetadata"][number]>();
+  for (const e of up.rxMetadata) {
+    const prev = best.get(e.gatewayId);
+    if (!prev || compareRx(e, prev) < 0) best.set(e.gatewayId, e);
+  }
+  return [...best.values()]
+    .sort(compareRx)
+    .slice(0, MAX_RECEPTION)
+    .map((e) => ({ gatewayId: e.gatewayId, ...(e.rssi !== undefined ? { rssi: e.rssi } : {}), ...(e.snr !== undefined ? { snr: e.snr } : {}) }));
+}
 
 export class Gateway {
   readonly #d: GatewayDeps;
@@ -190,14 +208,15 @@ export class Gateway {
       if (seen.downlink && !s.dryRun) void this.#publish(seen.downlink, dev, msg.counter);
       return Promise.resolve(undefined);
     }
-    if (s.fleet) {
+    const fleet = s.fleet?.(dev);
+    if (fleet) {
       if (up.simulated) {
         // TTN's simulate API sends no real rx_metadata: every fleet daemon with ACCEPT_SIMULATED handles it.
         log.info({ device: dev, fCnt: up.fCnt, counter: msg.counter, type: msg.type }, "simulated press bypasses fleet arbitration");
       } else {
-        const a = arbitrate(up.rxMetadata, s.fleet.members, s.fleet.self);
+        const a = arbitrate(up.rxMetadata, fleet.members, fleet.self);
         log.info(
-          { device: dev, fCnt: up.fCnt, counter: msg.counter, type: msg.type, decision: a.decision, winner: a.winner, self: s.fleet.self, fleet: a.entries },
+          { device: dev, fCnt: up.fCnt, counter: msg.counter, type: msg.type, decision: a.decision, winner: a.winner, self: fleet.self, fleet: a.entries },
           "fleet arbitration",
         );
         if (a.decision !== "mine") {
@@ -214,6 +233,13 @@ export class Gateway {
     return this.#queue.run(async () => {
       const ctx: PressCtx = { expired: false, amountMilli: 0 };
       const outcome = await this.#withDeadline(dev, msg.type, msg.counter, ctx, () => (msg.type === 1 ? this.#telemetry(msg, up, ctx) : this.#hacked(msg, dev, ctx)));
+      if (outcome.reason === DUPLICATE_PRESS) {
+        // Another fleet gateway pays this press (the service refused a second payment). Its answer
+        // is the sensor's; a downlink from here would replace it in TTN's queue.
+        state.other = true;
+        log.warn({ device: dev, counter: outcome.counter, type: outcome.type, txHash: outcome.txHash }, "press paid by another gateway, no answer sent");
+        return outcome;
+      }
       const downlink = Buffer.from(outcome.downlink, "hex");
       state.downlink = downlink;
       const logFields = { device: dev, counter: outcome.counter, type: outcome.type, result: outcome.result, text: RESULT_NAMES[outcome.result], reason: outcome.reason, amountMilli: outcome.amountMilli, txHash: outcome.txHash, downlink: outcome.downlink };
@@ -340,6 +366,7 @@ export class Gateway {
   #record(msg: TelemetryUplink, up: TtnUplink): RelayRecord {
     const valid = Math.abs(msg.latE6) <= 90_000_000 && Math.abs(msg.lonE6) <= 180_000_000;
     if (!valid) this.#d.log.warn({ counter: msg.counter }, "coordinates out of range, sent as no fix");
+    const rx = reception(up);
     return {
       ttnDeviceId: up.deviceId,
       counter: msg.counter,
@@ -347,6 +374,7 @@ export class Gateway {
       lon: valid ? e6(msg.lonE6) : 0,
       fix: valid && msg.fix,
       receivedAt: up.receivedAt,
+      ...(rx.length > 0 ? { reception: rx } : {}),
     };
   }
 

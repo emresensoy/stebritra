@@ -71,6 +71,8 @@ model Device {
   walletId    String   @unique
   /// TTN end devices (sensors) this wallet pays for; a relayed record must name one of them.
   ttnDeviceIds String[]
+  /// TTN gateway id of the board that holds this wallet's key (fleet member, D-026); null = not in a fleet.
+  ttnGatewayId String?  @unique
   /// Hex of the wallet's `key()` at registration: SEC1 uncompressed P-256 (65 bytes) or Ed25519 (32 bytes).
   publicKey   String
   /// Null for the demo seed device.
@@ -116,6 +118,9 @@ model Invoice {
   entryHash     String?
   /// The record sent with the pending transaction; stored as the DataRecord when it lands.
   pendingRecord Json?
+  /// The press this invoice pays for (`ttnDeviceId|counter|receivedAt`) while pending or paid:
+  /// unique, so one press is paid at most once across all wallets (D-026). Cleared on reopen.
+  pressKey      String?       @unique
   createdAt     DateTime      @default(now())
   paidAt        DateTime?
 
@@ -137,6 +142,8 @@ model DataRecord {
   fix         Boolean
   /// When the gateway received the uplink (as reported by the gateway).
   receivedAt  DateTime
+  /// Gateways that received the uplink, as reported by the paying gateway: [{ gatewayId, rssi?, snr? }].
+  reception   Json?
   invoiceId   String   @unique @db.Uuid
   invoice     Invoice  @relation(fields: [invoiceId], references: [id])
   txHash      String

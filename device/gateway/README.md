@@ -52,26 +52,33 @@ Known limits:
   and the same press is not paid again within the window.
 - The duplicate memory is in RAM only, so it is lost when the daemon restarts.
 - Fleet mode: a daemon that missed the first frame of a press (MQTT QoS 0 gap during a reconnect, or a
-  restart) may arbitrate a later frame of the same counter differently, so in theory two gateways can
-  pay one press. In practice this does not happen: the device sends each press once, then only polls.
+  restart) may arbitrate a later frame of the same counter differently. The service still pays the
+  press only once (`duplicate_press`, below).
 
 ## Fleet mode (several gateways, one sensor)
 
 Several SteBriTra gateways (each HT-M2808 with its own chip key and its own `WALLET_ID`) can be in
 radio range of the same sensor, with every daemon subscribed to the same `TTN_DEVICE_IDS`. TTN then
 delivers each uplink to all of them, with one `rx_metadata` entry per gateway that received it.
-Without fleet mode every daemon would pay for every press. With `TTN_GATEWAY_ID` and
-`FLEET_GATEWAY_IDS` set, exactly one pays: the gateway that received the press with the strongest
-signal.
+Without fleet mode every daemon would pay for every press. In fleet mode exactly one pays: the
+gateway that received the press with the strongest signal.
+
+The fleet lives in the service (D-026), not in `gateway.env`. Each wallet is registered with the TTN
+gateway id of its board (`device:register --gateway emre-gateway-one`). The daemon reads
+`GET /v1/fleet?wallet=WALLET_ID` at start (it does not start without it) and every
+`FLEET_REFRESH_SEC` (60 s); a failed refresh keeps the last view. The fleet of a sensor is every
+registered wallet that serves that sensor and has a gateway id. A wallet without a gateway id is in
+no fleet: its daemon handles every press it receives. The old `TTN_GATEWAY_ID` and
+`FLEET_GATEWAY_IDS` settings are refused at start.
 
 For each type 1/2 press, before the quote or anything else, every daemon runs the same pure function
 (`src/fleet.ts`) on the uplink's `rx_metadata`:
-- Only entries whose `gateway_id` is in `FLEET_GATEWAY_IDS` count. Entries of other gateways are
+- Only entries whose `gateway_id` is in the sensor's fleet count. Entries of other gateways are
   ignored. A gateway listed twice counts with its best entry.
 - Packet Broker: a reception on another cluster or network arrives as an entry with
   `gateway_ids.gateway_id: "packetbroker"` and the real gateway in `packet_broker.forwarder_gateway_id`.
   The forwarder id is not read, so traffic via Packet Broker never counts as a fleet receiver, and
-  `packetbroker` is refused in `FLEET_GATEWAY_IDS`. All fleet gateways must therefore be registered on
+  the service refuses `packetbroker` as a gateway id. All fleet gateways must therefore be registered on
   the same TTN cluster as the device (`eu1` for `heltec-ab02s`).
 - Best = highest `rssi`; on a tie the highest `snr`; on a tie the smallest gateway id. A missing rssi
   (or snr) ranks below a present one.
@@ -86,15 +93,22 @@ recorded in the duplicate memory like an answered press, so a later frame of the
 with other signal values) is not arbitrated again. Polls need no arbitration: a daemon only re-sends
 answers it produced, so the others stay silent. TTN itself picks the gateway that transmits the downlink.
 
-Simulated uplinks (`ACCEPT_SIMULATED=1`) carry no real `rx_metadata` and bypass the arbitration: every
-fleet daemon that accepts them pays. Turn `ACCEPT_SIMULATED` on for one fleet daemon only.
+Simulated uplinks (`ACCEPT_SIMULATED=1`) carry no real `rx_metadata` and bypass the arbitration: the
+first fleet daemon that accepts them pays, the others get `duplicate_press`.
+
+**One payment per press in the service.** If two daemons do decide `mine` for one press (one has not
+refreshed the fleet yet, or a daemon runs without fleet mode), the service pays only the first: a
+press is `ttnDeviceId | counter | receivedAt` (TTN's receive time, the same in every daemon's copy of
+the message), and the second relay gets 409 `duplicate_press` before anything is sent. That daemon
+logs `press paid by another gateway, no answer sent` and sends no downlink, so the payer's answer
+stays in TTN's queue.
+
+The record sent with a payment carries the uplink's receivers (`reception`: gateway id, rssi, snr,
+best first); the owner panel shows them under the payment, with the paying gateway marked.
 
 Limits:
-- Every daemon serving the sensor must have the identical `FLEET_GATEWAY_IDS`; otherwise two daemons
-  can each decide `mine` for the same press. A daemon in range without fleet mode, or still running
-  code without it, pays every press.
-- To change the fleet (add, remove or rename a gateway): stop all fleet daemons, update every
-  `gateway.env`, then start them together.
+- To change the fleet, register or update the wallets (`device:register --gateway`); the daemons
+  pick it up within `FLEET_REFRESH_SEC`. No restart is needed.
 - There is no failover. If the winner's daemon is stopped or offline, nobody handles that press and
   the device shows `NO ANSWER`. A refusal by the winner's wallet (limit, no funds, revoked key) is the
   answer; no other gateway tries.
@@ -122,8 +136,7 @@ Limits:
 | `TTN_APP_ID` | `wl55-buton` | `@ttn` is added when there is no tenant |
 | `TTN_DEVICE_IDS` | `heltec-ab02s` | comma-separated TTN end devices (sensors) this gateway serves, e.g. `heltec-ab02s,nucleo-wl55-b3`. Each must be on the wallet's sensor list (`device:register --ttn`). Presses, counters and answers are kept per device, so sensors may use the same counters. The old `TTN_DEVICE_ID` is refused at start. |
 | `TTN_API_KEY` | required | MQTT password; never logged |
-| `TTN_GATEWAY_ID` | unset | fleet mode: this board's TTN gateway id, e.g. `emre-gateway-one` |
-| `FLEET_GATEWAY_IDS` | unset | fleet mode: comma-separated TTN gateway ids of all fleet gateways, this one included. Set both or neither (empty = unset); the daemon refuses to start if only one is set, if `TTN_GATEWAY_ID` is not in the list, or on an empty entry, a duplicate or an id that is not TTN syntax (lowercase letters, digits, single inner dashes, 3–36 chars). |
+| `FLEET_REFRESH_SEC` | `60` | how often the fleet is read from the service (10–3600). The fleet itself is registered in the service (`device:register --gateway`); the old `TTN_GATEWAY_ID` / `FLEET_GATEWAY_IDS` are refused at start. |
 | `SERVICE_URL` | `https://app.stebritra.com/api` | `SERVICE_TIMEOUT_MS` 10 s, `RELAY_TIMEOUT_MS` 45 s |
 | `STELLAR_RPC_URL` | `https://soroban-testnet.stellar.org` | `NETWORK_PASSPHRASE` = testnet; `RPC_TIMEOUT_MS` 15000 |
 | `WALLET_ID`, `USDC_SAC` | required | C-addresses |

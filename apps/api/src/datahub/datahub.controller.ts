@@ -4,6 +4,7 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { SkipCsrf } from '../common/csrf.guard.js';
 import { ipKey } from '../common/rate-limiter.js';
+import { DevicesService, TTN_GATEWAY_ID_RE } from '../devices/devices.service.js';
 import { DatahubService } from './datahub.service.js';
 import { DeclinedService } from './declined.service.js';
 import { MAX_ENTRY_BASE64 } from './entry-validation.js';
@@ -24,6 +25,17 @@ const RecordBody = z.object({
   lon: z.number().min(-180).max(180).nullable().optional(),
   fix: z.boolean(),
   receivedAt: z.iso.datetime({ offset: true }),
+  /** Gateways that received the uplink (TTN rx_metadata), best first; shown in the owner panel. */
+  reception: z
+    .array(
+      z.object({
+        gatewayId: z.string().regex(TTN_GATEWAY_ID_RE),
+        rssi: z.number().min(-200).max(50).nullable().optional(),
+        snr: z.number().min(-50).max(50).nullable().optional(),
+      }),
+    )
+    .max(16)
+    .optional(),
 });
 
 const RelayBody = z
@@ -41,6 +53,8 @@ const DeclinedBody = z.object({
   // Raw 64 bytes for both device key types: P-256 r‖s, or Ed25519.
   signature: z.string().regex(/^[0-9a-fA-F]{128}$/),
 });
+
+const FleetQuery = z.object({ wallet: WalletId });
 
 const DataQuery = z.object({
   wallet: WalletId,
@@ -65,7 +79,17 @@ export class DatahubController {
     private readonly datahub: DatahubService,
     private readonly declinedReports: DeclinedService,
     private readonly limits: DatahubRateLimits,
+    private readonly devices: DevicesService,
   ) {}
+
+  /** The wallet's fleet: which gateways arbitrate each of its sensors (D-026). Public, like the wallet's activity. */
+  @Get('fleet')
+  async fleet(@Query({ schema: FleetQuery }) q: z.infer<typeof FleetQuery>, @Req() req: Request) {
+    if (!this.limits.data.consume(ipKey(req.ip))) throw tooMany();
+    const view = await this.devices.fleetOf(q.wallet);
+    if (!view) throw new HttpException({ error: 'unknown_wallet' }, HttpStatus.NOT_FOUND);
+    return view;
+  }
 
   @Post('data/quote')
   @HttpCode(200)

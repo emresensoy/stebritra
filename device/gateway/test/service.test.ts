@@ -130,3 +130,26 @@ test("declined: errors are returned, never thrown", async () => {
     new Promise((_r, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as unknown as FetchFn;
   assert.deepEqual(await client(slow).declined(report), { ok: false, status: 0, error: "timeout" });
 });
+
+test("fleet: GET with the wallet; typed view; errors and inconsistent views throw", async () => {
+  const urls: string[] = [];
+  const get = (status: number, body: unknown): FetchFn =>
+    (async (url: string | URL | Request, init?: RequestInit) => {
+      urls.push(`${init?.method ?? "GET"} ${String(url)}`);
+      return new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    }) as FetchFn;
+  const view = { wallet, self: "emre-gateway-one", sensors: { "heltec-ab02s": ["emre-gateway-one", "emre-gateway-ucuncu"] } };
+  assert.deepEqual(await client(get(200, view)).fleet(wallet), { self: "emre-gateway-one", sensors: view.sensors });
+  assert.deepEqual(urls, [`GET https://svc.test/api/v1/fleet?wallet=${wallet}`]);
+  assert.deepEqual(await client(get(200, { wallet, self: null, sensors: {} })).fleet(wallet), { self: null, sensors: {} });
+  await assert.rejects(client(get(404, { error: "unknown_wallet" })).fleet(wallet), /fleet: unknown_wallet/);
+  await assert.rejects(client(get(200, "not json")).fleet(wallet), /bad_fleet_response/);
+  await assert.rejects(client(get(200, { self: "Bad Id", sensors: {} })).fleet(wallet), /bad_fleet_response/);
+  await assert.rejects(client(get(200, { self: "emre-gateway-one", sensors: { s1: ["emre-gateway-ucuncu"] } })).fleet(wallet), /does not list this gateway/);
+  await assert.rejects(client((async () => { throw new TypeError("fetch failed"); }) as FetchFn).fleet(wallet), /fleet: network/);
+});
+
+test("relay: 409 duplicate_press keeps its reason and the paying transaction's hash", async () => {
+  const r = await client(fakeFetch(409, { error: "duplicate_press", txHash: "AB".repeat(32) })).relay({ authEntry: "x", invoiceId: "inv-1" });
+  assert.deepEqual(r, { ok: false, status: 409, result: Result.Error, reason: "duplicate_press", txHash: "ab".repeat(32) });
+});

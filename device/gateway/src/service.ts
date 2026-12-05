@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { StrKey } from "@stellar/stellar-sdk";
 import { z } from "zod";
+import type { FleetView } from "./fleet.ts";
 import { isResultCode, Result, type ResultCode } from "./payload.ts";
 
 export type FetchFn = typeof fetch;
@@ -24,6 +25,8 @@ export interface RelayRecord {
   lon: number;
   fix: boolean;
   receivedAt: string;
+  /** Gateways that received the uplink, best first (shown in the owner panel). */
+  reception?: { gatewayId: string; rssi?: number; snr?: number }[];
 }
 
 export interface RelayRequest {
@@ -88,6 +91,8 @@ const DeclinedOk = z.object({ result: z.number().int(), reason: z.string().max(6
 const TxHashBody = z.object({ txHash: z.string().regex(/^[0-9a-fA-F]{64}$/).optional(), ledger: z.number().int().optional() }).loose();
 const ErrorBody = z.object({ error: z.string().optional(), message: z.unknown().optional() }).loose();
 const DetailBody = z.object({ detail: z.string().max(200) }).loose();
+const TtnId = z.string().regex(/^(?=.{3,36}$)[a-z0-9](?:-?[a-z0-9])+$/);
+const FleetBody = z.object({ self: TtnId.nullable(), sensors: z.record(z.string(), z.array(TtnId).max(64)) });
 
 export interface ServiceOptions {
   baseUrl: string;
@@ -132,6 +137,35 @@ export class ServiceClient {
     return p.success && p.data.error ? p.data.error : `http_${status}`;
   }
 
+  /** The wallet's fleet (`GET /v1/fleet`). Throws on any failure: the caller decides what to keep. */
+  async fleet(wallet: string): Promise<FleetView> {
+    let res: Response;
+    try {
+      res = await this.#fetch(`${this.#opts.baseUrl}/v1/fleet?wallet=${encodeURIComponent(wallet)}`, {
+        headers: { accept: "application/json" },
+        signal: AbortSignal.timeout(this.#opts.timeoutMs),
+      });
+    } catch (err) {
+      const e = err as Error;
+      throw new Error(`fleet: ${e.name === "TimeoutError" || e.name === "AbortError" ? "timeout" : "network"}`);
+    }
+    let json: unknown;
+    try {
+      json = await res.json();
+    } catch {
+      json = undefined;
+    }
+    if (res.status !== 200) throw new Error(`fleet: ${ServiceClient.errorOf(json, res.status)}`);
+    const p = FleetBody.safeParse(json);
+    if (!p.success) throw new Error("fleet: bad_fleet_response");
+    if (p.data.self !== null) {
+      for (const [sensor, ids] of Object.entries(p.data.sensors)) {
+        if (!ids.includes(p.data.self)) throw new Error(`fleet: bad_fleet_response (${sensor} does not list this gateway)`);
+      }
+    }
+    return p.data;
+  }
+
   async quote(wallet: string, kind: "telemetry", bytes: number): Promise<QuoteResult> {
     const r = await this.#post("/v1/data/quote", { wallet, kind, bytes }, this.#opts.timeoutMs);
     if (r.fail) return { ok: false, status: 0, error: r.error };
@@ -168,7 +202,8 @@ export class ServiceClient {
     }
     // Other errors (400 invalid_entry, 404 unknown_wallet/unknown_invoice, 409 invoice_*, 429,
     // 502 network, 503 relay_disabled) → ERROR, except 409 invoice_paid with a tx hash: that
-    // invoice was already paid on-chain, so the press counts as paid.
+    // invoice was already paid on-chain, so the press counts as paid. 409 duplicate_press: another
+    // fleet gateway pays this press; the reason tells the gateway to stay silent.
     const reason = ServiceClient.errorOf(r.json, r.status);
     const tx = TxHashBody.safeParse(r.json);
     const txHash = tx.success ? tx.data.txHash?.toLowerCase() : undefined;

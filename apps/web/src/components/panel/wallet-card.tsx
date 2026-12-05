@@ -10,6 +10,7 @@ import {
   getWallet,
   submitOwnerTx,
   type ActivityItem,
+  type Reception,
   type OwnerAction,
   type WalletView,
 } from "@/lib/owner-api";
@@ -384,6 +385,7 @@ export function WalletCard({
                     <span className="sr-only"> on stellar.expert</span>
                   </a>
                 )}
+                {it.kind === "paid" && it.reception && it.reception.length > 0 && <ReceptionLine sensor={it.ttnDeviceId} reception={it.reception} />}
               </li>
             ))}
           </ul>
@@ -604,5 +606,31 @@ function WithdrawForm({
         Sign and withdraw
       </button>
     </form>
+  );
+}
+
+/**
+ * Which gateways heard a paid press and which one paid (fleet arbitration: the strongest fleet
+ * receiver pays). Gateways outside the fleet are counted, not named.
+ */
+function ReceptionLine({ sensor, reception }: { sensor?: string; reception: Reception[] }) {
+  const named = reception.filter((r) => r.gateway !== null);
+  const others = reception.length - named.length;
+  const signal = (r: Reception) => (r.rssi === null ? "" : ` ${Math.round(r.rssi)} dBm`);
+  return (
+    <p className="w-full text-xs text-slate">
+      {sensor ? `${sensor} heard by ` : "Heard by "}
+      {named.map((r, i) => (
+        <span key={i}>
+          {i > 0 && ", "}
+          <span className={r.paid ? "font-medium text-teal" : undefined}>
+            {r.gateway}
+            {signal(r)}
+            {r.paid && " (paid)"}
+          </span>
+        </span>
+      ))}
+      {others > 0 && `${named.length > 0 ? ", " : ""}${others} gateway${others === 1 ? "" : "s"} outside the fleet`}
+    </p>
   );
 }
