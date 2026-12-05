@@ -55,6 +55,8 @@ never holds the device wallet's owner key.
   network reaches Cloudflare slowly (owner decision; `docs/ops/app-host.md`).
 - 2026-12-05: the `emresensoy/stebritra` GitHub repository was created **private** and `main` was pushed;
   it becomes public on 2026-12-08 as in D-016, after a fresh privacy scan (owner decision).
+- 2026-12-05: the owner moved the date forward; the repository was made **public** on 2026-12-05 after a
+  fresh privacy scan of the whole history (no secrets, private hosts or personal data found).
 
 ## D-024 Cash-out with Gaian (2026-12-05)
 

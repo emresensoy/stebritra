@@ -99,4 +99,4 @@ an audit.
   is not used: its wallets are custodial.
 - Ecosystem bonus (two or more tools): Reflector and Smart Wallets (Soroban custom account) are both
   named above. Passkey Kit is not used, so it is not claimed.
-- The repository URL works only after the repository is made public on 2026-12-08 (D-016).
+- The repository is public since 2026-12-05.
